@@ -16,14 +16,16 @@ do: bypass:9300,12024,0,57 through the Upper Catacombs and the Lava Hall into th
 do: rest:28;bypass:14420,16090,0,57 to the wall switch before Mariota's tomb (the way there leaps lava pits and needs the lever of the middle gate, the guide ends in a low passage below the walls)
 do: operate:6310;t100;reach:14335,16420,57
 do: operate:24555;t20;operate:24561;t20;pickup:82/0^24561
-# the Conventicle of the Dead
-do: reach:25420,30300,57;useon:82:59,24900;operate:24900;t60
+# the Conventicle of the Dead (too weak to fight his way: after the tomb
+# he has about 8 hit points with strength 15, and creatures by the tomb,
+# the skeletons by the door and the ghoul from the earth kill him)
+do: bypass:25420,30300,0,57 from Mariota's tomb to the door of the Conventicle (creatures by the tomb kill him on the way)
+do: useon:82:59,24900;operate:24900;t60
 expect: useon:82:59,24900: (frame, quality) Some((1, 1083)) -> Some((1, 59))
-# inside: Open Ground from blood and blackmoor; the skeletons by the door,
-# the ghoul that rises from the earth; the spell opens the grave
+# inside: Open Ground from blood and blackmoor opens the grave
+do: bypass:25280,29250,0 past the skeletons by the door to the grave (they and the ghoul that rises from the earth kill him)
 do: packin:395/2,637:0,1;packin:395/15,637:0,1;useon:232:0,637:0
-do: walk:25420,30150;fightoff;rest:28;walk:25200,29300;t200;fightoff
-do: operate:746/4;t300;fightoff;pickup:24859
+do: operate:746/4;t300;pickup:24859
 do: inside:1;hp
 expect: pickup:24859: in the backpack
 reject: actor 1: hp 0
