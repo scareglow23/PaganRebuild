@@ -7,12 +7,14 @@ do: rest:28;reach:15600,6143,50;useon:814/0,13301;until:free/3000;t100
 expect: flag postEarthQuake: 1
 do: flag:postEarthQuake
 # down the steps in the new hole and through its door: the recall pad
-do: operate:69/3*;t30;reach:16191,6440,50;walk:16150,6220,0;keys:0,12;t60;flag:sawUpperCatacombsTeleporter
+# (the door opened from in front of it: from up at the hole it is out of reach)
+do: reach:16191,6440,50;walk:16120,6250,0;operate:69/3*;t30;keys:0,12;t60;flag:sawUpperCatacombsTeleporter
 expect: flag sawUpperCatacombsTeleporter: 1
 do: keys:4,8;t30;keys:4,8;t30
 do: bypass:9300,12024,0,57 through the Upper Catacombs and the Lava Hall into the Pit of the Dead (skeletons and lava streams on the way)
 # Mariota's tomb: the switch on the wall, the box on her bier
-do: rest:28;reach:14335,16420,57;operate:6310;t100
+do: rest:28;bypass:14420,16090,0,57 to the wall switch before Mariota's tomb (the way there leaps lava pits and needs the lever of the middle gate, the guide ends in a low passage below the walls)
+do: operate:6310;t100;reach:14335,16420,57
 do: operate:24555;t20;operate:24561;t20;pickup:82/0^24561
 # the Conventicle of the Dead
 do: reach:25420,30300,57;useon:82:59,24900;operate:24900;t60

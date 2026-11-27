@@ -2,7 +2,7 @@
 # the mausoleum: the bag, blood and blackmoor; the Key of the Caretaker on
 # the bag makes the spell 'Open Ground'; cast in the crypt in front of its
 # earth wall, which sinks away.
-do: bypass:7330,24980,80 upstairs in the mausoleum (the way up the stairs not found)
+do: bypass:7400,24980,64 into the mausoleum, beside the table with the bag (on top of the table, where he stood before, he could not walk off it again)
 do: pickup:20206;pickup:20203;pickup:20264
 do: packin:20207,529:0;packin:20208,529:0;packin:20203,20206;packin:20264,20206
 do: useon:232:0,20206

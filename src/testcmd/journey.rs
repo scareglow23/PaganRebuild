@@ -187,6 +187,19 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
             .map(|it| it.id)
             .ok_or(format!("no {what} here"));
     }
+    // <shape>~<quality>  the nearest such thing in the world with that
+    // quality (the levers by the Zealan cage: their tasks are shuffled
+    // anew by chance, which one opens the cage is told by its quality)
+    if let Some((shape, q)) = spec.split_once('~') {
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let q: u16 = q.parse().map_err(|_| format!("bad quality in '{spec}'"))?;
+        let av = game.avatar();
+        return game.map().items.iter()
+            .filter(|it| !it.gone && it.parent == 0 && it.shape == shape && it.quality == q)
+            .min_by_key(|it| (it.x - av.x).abs() + (it.y - av.y).abs() + (it.z - av.z).abs())
+            .map(|it| it.id)
+            .ok_or(format!("no {shape} with quality {q} here"));
+    }
     // <shape>/<frame>^<container>  a thing in a container (a body, a chest)
     if let Some((what, owner)) = spec.split_once('^') {
         let owner: u16 = owner.parse().map_err(|_| format!("bad container in '{spec}'"))?;
@@ -278,12 +291,19 @@ fn follow(game: &mut Game, ahead: usize) -> Result<u32, String> {
             .min_by_key(|it| (it.x - a.x).abs() + (it.y - a.y).abs());
         let Some(door) = door else {
             // the next point too close for a click to move him (a
-            // teleporter just ahead): a few steps with the direction keys
-            let g = &game.guide;
-            let next = g.route.get((g.progress + 1).min(g.route.len().saturating_sub(1))).copied();
+            // teleporter just ahead): a few steps with the direction keys,
+            // towards the teleporter itself (the last points of the way may
+            // run along a wall: towards the next one he walked into the rock
+            // at the cave behind Tenebrae), else to the end of the way
+            let (leg, last) = (game.guide.leg, game.guide.route.last().map(|&(x, y, _)| (x, y)));
+            let next = match leg {
+                Some(crate::guide::Leg::Teleporter(i)) => game.guide_links().get(i).map(|l| (l.x, l.y)),
+                _ => None,
+            }
+            .or(last);
             for _ in 0..12 {
                 let a = game.avatar();
-                let input = next.map(|(x, y, _)| crate::actor::MoveInput { dir: crate::intrinsics::world_dir(x - a.x, y - a.y) as u8, run: false });
+                let input = next.map(|(x, y)| crate::actor::MoveInput { dir: crate::intrinsics::world_dir(x - a.x, y - a.y) as u8, run: false });
                 game.step(input);
                 game.tick_guide();
             }
@@ -318,7 +338,7 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             return r;
         }
         "reach" => {
-            // reach:<person|place|x,y[,map]>[/<ticks>]  follow the guide there
+            // reach:<person|place|x,y[,map[,z]]>[/<ticks>]  follow the guide there
             let (goal, ticks) = budget(arg, WALK_TICKS)?;
             wait_for(game, "free", STEP_TICKS, cmd)?;
             game.options.guide = true;

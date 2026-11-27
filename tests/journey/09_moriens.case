@@ -12,8 +12,10 @@ do: walk:14304,13256;walk:13824,13544;fightoff;rest:28
 # the doorway the guide's next click on it would close it again)
 do: reach:11248,11550,50;operate:24779;t60;walk:11224,11330
 do: reach:Tomb, entrance;reach:17983,10850,54
-# (the chest by the levers opens without them)
-do: operate:17694;pickup:17695
+# the chest in the cage by the five levers: the first pull shares out the
+# levers' tasks by chance (fire from the skulls, a tremor on or off, a new
+# shuffle, the cage); then the one whose quality is 5 lowers the bars
+do: operate:17688;t200;operate:672~5;t90;operate:17694;pickup:17695
 do: reach:18240,9720,54;useon:82:66,17649;operate:17649;t60;walk:18240,9500
 # (the trap hurts: healthy first)
 do: rest:28;reach:18911,8800,54;operate:17609;t60;pickup:17611

@@ -343,23 +343,25 @@ fn cmd_wmrows(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions, _st
     Ok(Flow::Done)
 }
 
-/// guideto:<x>,<y>[,<map>] | guideto:<part of a place's name>   where the guide leads
+/// guideto:<x>,<y>[,<map>[,<z>]] | guideto:<part of a place's name>   where the guide leads
 fn cmd_guideto(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions, _st: &mut State, _name: &str, arg: &str, cmd: &str) -> Result<Flow, String> {
     let num = |s: &str| number(s, cmd);
     let parts: Vec<&str> = arg.split(',').collect();
     if parts.len() >= 2 && parts[0].trim().parse::<i32>().is_ok() {
         let map = parts.get(2).map(|m| num(m)).transpose()?.map_or(game.cur_map, |m| m as usize);
         let (x, y) = (num(parts[0])?, num(parts[1])?);
-        game.set_guide_target(Some(crate::guide::Target { map, x, y, name: "test".into(), person: 0 }));
+        // (the height to arrive at: the floor, not the floor above)
+        let z = parts.get(3).map(|z| num(z)).transpose()?;
+        game.set_guide_target(Some(crate::guide::Target { map, x, y, name: "test".into(), person: 0, z }));
     } else if let Some(&(id, who)) = crate::places::PEOPLE.iter().find(|p| p.1.eq_ignore_ascii_case(arg)) {
         let (map, x, y) = game.person_at(id).ok_or(format!("{who} is nowhere"))?;
-        game.set_guide_target(Some(crate::guide::Target { map, x, y, name: who.into(), person: id }));
+        game.set_guide_target(Some(crate::guide::Target { map, x, y, name: who.into(), person: id, z: None }));
     } else {
         let k = crate::places::PLACES.iter().position(|p| p.names.iter().any(|n| n.to_lowercase().contains(&arg.to_lowercase())))
             .ok_or(format!("no place like '{arg}'"))?;
         let p = &crate::places::PLACES[k];
         let name = game.place_name(p);
-        game.set_guide_target(Some(crate::guide::Target { map: p.map, x: p.x, y: p.y, name, person: 0 }));
+        game.set_guide_target(Some(crate::guide::Target { map: p.map, x: p.x, y: p.y, name, person: 0, z: None }));
     }
     Ok(Flow::Done)
 }

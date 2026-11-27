@@ -210,7 +210,7 @@ impl Game {
             Row::Person(k) => {
                 let (id, name) = PEOPLE[k];
                 let Some((map, x, y)) = self.person_at(id) else { return };
-                self.set_guide_target(Some(Target { map, x, y, name: name.into(), person: id }));
+                self.set_guide_target(Some(Target { map, x, y, name: name.into(), person: id, z: None }));
                 if map == self.cur_map {
                     if let Some(wm) = &mut self.ui.worldmap {
                         wm.centre = (x, y);
@@ -221,7 +221,7 @@ impl Game {
             Row::Place(i) => {
                 let p = &PLACES[i];
                 let name = self.place_name(p);
-                self.set_guide_target(Some(Target { map: p.map, x: p.x, y: p.y, name, person: 0 }));
+                self.set_guide_target(Some(Target { map: p.map, x: p.x, y: p.y, name, person: 0, z: None }));
                 if p.map == self.cur_map {
                     if let Some(wm) = &mut self.ui.worldmap {
                         wm.centre = (p.x, p.y);
@@ -235,7 +235,7 @@ impl Game {
     /// Goes to a point of the map (a click on it).
     pub fn choose_point(&mut self, x: i32, y: i32) {
         let name = self.tr(["Markierter Punkt", "Point choisi", "Point on the map"]);
-        self.set_guide_target(Some(Target { map: self.cur_map, x, y, name: name.into(), person: 0 }));
+        self.set_guide_target(Some(Target { map: self.cur_map, x, y, name: name.into(), person: 0, z: None }));
         self.tick_guide();
     }
 
