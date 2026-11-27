@@ -647,6 +647,74 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             let it = game.map().get(id).copied();
             println!("{cmd}: at {:?}", it.map(|i| (i.x, i.y, i.z)));
         }
+        "putat" => {
+            // putat:<thing>:<x>,<y>,<z>[,<slack>]  as dropat, but aimed at a place
+            // in the world (a point of a pentacle): dragged to where it shows on
+            // screen, again until it lies within slack (default 8) of it
+            let (t, at) = arg.rsplit_once(':').ok_or(format!("'{cmd}' expects thing:x,y,z"))?;
+            let id = thing(game, t)?;
+            let v: Vec<i32> = at.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| format!("bad number in '{cmd}'"))).collect::<Result<_, _>>()?;
+            let (x, y, z, slack) = match v[..] {
+                [x, y, z] => (x, y, z, 8),
+                [x, y, z, s] => (x, y, z, s),
+                _ => return Err(format!("'{cmd}' expects thing:x,y,z[,slack]")),
+            };
+            // (where a thing lands is not quite where the pointer is: as a
+            // player does, it is moved again by what it was off)
+            let (mut ax, mut ay) = (x, y);
+            for _ in 0..6 {
+                game.draw(surf, opts, false);
+                let (mut sx, mut sy) = game.to_screen(ax, ay, z);
+                // someone standing in front of the place (he himself): the
+                // pointer a little beside him, where the place still shows
+                let person = |g: &mut Game, x: i32, y: i32| g.pick(x, y).is_some_and(|p| g.map().get(p).is_some_and(|it| it.is_actor()));
+                if person(game, sx, sy) {
+                    if let Some(&(dx, dy)) = [(6, 0), (-6, 0), (0, 6), (0, -6), (10, 4), (-10, 4), (10, -4), (-10, -4)].iter().find(|&&(dx, dy)| !person(game, sx + dx, sy + dy)) {
+                        sx += dx;
+                        sy += dy;
+                    }
+                }
+                // (one of a pile or a stack: asked how many, the player says one)
+                let before = game.map().get(id).copied();
+                if !game.begin_drag(id, sx, sy) {
+                    return Err(format!("{cmd}: could not, {}", situation(game)));
+                }
+                // (only a pile of things of their own: the quality of a focus
+                // is its charges, not how many there are)
+                if game.pile_of(id).len() > 1 {
+                    game.ui.drag = None;
+                    game.drop_part(id, 1, sx, sy);
+                } else {
+                    game.drop_drag(sx, sy);
+                    game.ui.drag = None;
+                }
+                let Some(it) = game.map().get(id).copied() else { break };
+                if before.is_some_and(|b| (b.x, b.y, b.z, b.parent) == (it.x, it.y, it.z, it.parent)) {
+                    return Err(format!("{cmd}: could not, {}", situation(game)));
+                }
+                let (dx, dy) = (x - it.x, y - it.y);
+                if dx.abs() <= slack && dy.abs() <= slack {
+                    break;
+                }
+                ax += dx;
+                ay += dy;
+            }
+            let it = game.map().get(id).copied();
+            if it.is_none_or(|i| (i.x - x).abs() > slack || (i.y - y).abs() > slack) {
+                return Err(format!("{cmd}: it lies at {:?}, {}", it.map(|i| (i.x, i.y, i.z)), situation(game)));
+            }
+            println!("{cmd}: at {:?}", it.map(|i| (i.x, i.y, i.z)));
+        }
+        "light" => {
+            // light:<thing>  uses a candle if it is not burning yet
+            let id = thing(game, arg)?;
+            let frame = game.map().get(id).map_or(0, |it| it.frame);
+            if frame % 4 == 0 {
+                super::run_commands(game, surf, opts, &format!("operate:{id}"))?;
+            }
+            let after = game.map().get(id).map_or(0, |it| it.frame);
+            println!("{cmd}: frame {frame} -> {after}");
+        }
         "pickup" => {
             // pickup:<thing>  the right click that puts a thing into the backpack
             let id = thing(game, arg)?;

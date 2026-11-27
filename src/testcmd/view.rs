@@ -149,7 +149,8 @@ fn cmd_usable(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions, _st
     let Some(it) = game.map().get(id).copied() else { return Err(format!("no item {id}")) };
     let look = game.scripts.usecode.event(game.usecode_class(&it), 0).is_some();
     let si = game.data.infos.get(it.shape as usize).copied().unwrap_or_default();
-    println!("usable {id}: shape {} use {} look {} carry {} family {} equip {}", it.shape, game.usable(id), look, game.portable(id), si.family, si.equip_type);
+    let between = game.solid_between(&game.avatar(), &it);
+    println!("usable {id}: shape {} use {} look {} carry {} family {} equip {} in the way {:?}", it.shape, game.usable(id), look, game.portable(id), si.family, si.equip_type, between);
     Ok(Flow::Done)
 }
 
