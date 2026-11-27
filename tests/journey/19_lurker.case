@@ -1,0 +1,7 @@
+# Chapter 19: Devon, the new Tempest, hears that the Lurker is free; the
+# Avatar owns it was his doing. (The Tear of the Seas Devon gives only
+# later, when the Avatar asks for the blackrock pieces.)
+do: waithour:12;reach:Devon;talk:Devon;say:The Lurker is free!;say:Twas my fault.;say:Goodbye.;until:free/3000;t100
+do: flag:hydrosFree
+expect: flag hydrosFree: 2
+reject: actor 1: hp 0
