@@ -12,7 +12,8 @@ do: until:free/8000;t300
 # the guide finds no way from the Plateau to Tenebrae
 do: operate:833/0;say:Plateau ;until:free/2000;t100
 do: bypass:13240,11928,48,40 from the Plateau to the palace in Tenebrae (the guide knows no way down)
-do: reach:2486,4714,40;operate:4236;t60;reach:2658,3766,40
+# (Devon walks about in his cell: wait until he is by the bars)
+do: reach:2486,4714,40;operate:4236;t60;reach:2658,3766,40;until:near=Devon,48,2420,3850/30000
 do: talk:Devon;sayall;until:free/3000;flag:helpDevon
 expect: flag helpDevon: 1
 do: reach:Salkind;talk:Salkind;sayall;until:free/3000

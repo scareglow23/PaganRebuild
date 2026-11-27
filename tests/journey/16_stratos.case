@@ -4,9 +4,7 @@
 # recall item, Stellos tells where the Breath of Wind is (it stays there
 # for now: without it the theurgists' spells fail, Air Walk is needed
 # later).
-# (the whole way at once leads the guide through the teleporter in the
-# monastery cellar into the caves)
-do: reach:15803,18787,37;reach:14664,18552,37;walk:14675,18555,72;hop:14655,18640,112
+do: reach:14664,18552,37;walk:14675,18555,72;hop:14655,18640,112
 do: reach:13650,18950,37;walk:13200,18911,112;walk:13040,18911,112;jump;t30;until:free/600;t60
 expect: jump: air walk
 do: hop:11695,18479,112;hop:11407,18223,112;hop:11679,17759,112;hop:11343,17359,112

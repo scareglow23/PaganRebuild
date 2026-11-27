@@ -258,6 +258,25 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
 /// finds the steps there. Returns the ticks spent.
 fn follow(game: &mut Game, ahead: usize) -> Result<u32, String> {
     game.tick_guide();
+    // near another teleporter than the one of this leg (the one under the
+    // path behind the monastery of Argentrock): only to the next mark, a
+    // click further ahead cuts the corner into its range
+    let ahead = {
+        let here = game.cur_map;
+        let target = match game.guide.leg {
+            Some(crate::guide::Leg::Teleporter(i)) => game.guide_links().get(i).map(|l| (l.x, l.y, l.z)),
+            _ => None,
+        };
+        let others: Vec<(i32, i32, i32, i32, i32)> = game.guide_links().iter()
+            .filter(|l| l.map == here && Some((l.x, l.y, l.z)) != target)
+            .map(|l| (l.x, l.y, l.z, l.xr, l.yr))
+            .collect();
+        let g = &game.guide;
+        let close = g.route.iter().skip(g.progress).take(ahead + 1).any(|&(x, y, z)| {
+            others.iter().any(|&(lx, ly, lz, xr, yr)| (x - lx).abs() <= xr + 96 && (y - ly).abs() <= yr + 96 && (z - lz).abs() <= 64)
+        });
+        if close { ahead.min(3) } else { ahead }
+    };
     let g = &game.guide;
     let Some(&(x, y, _)) = g.route.get((g.progress + ahead).min(g.route.len().saturating_sub(1))) else {
         // no way yet (a new leg after a teleporter): the search runs in a
@@ -539,8 +558,20 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 [x, y, z] => (x, y, Some(z)),
                 _ => return Err(format!("'{cmd}' expects x,y[,z]")),
             };
-            // (attacked on the way: he fights, then walks on)
+            // (attacked on the way: he fights, then walks on; someone in the
+            // way of a click on a small spot: a moment later once more)
             let map = game.cur_map;
+            let near = if z.is_some() { 24 } else { 96 };
+            for attempt in 0..3 {
+            if attempt > 0 {
+                let a = game.avatar();
+                if game.cur_map != map || ((a.x - x).abs() <= near && (a.y - y).abs() <= near) {
+                    break;
+                }
+                for n in 0..60 {
+                    tick(game, n);
+                }
+            }
             for _ in 0..4 {
                 wait_for(game, "free", STEP_TICKS, cmd)?;
                 game.start_walk(x, y);
@@ -563,6 +594,7 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 game.cancel_approach();
                 fight_off(game, STEP_TICKS, cmd)?;
             }
+            }
             let a = game.avatar();
             // through a teleporter on the way: that is where the click led
             if game.cur_map != map {
@@ -571,7 +603,6 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 return Ok(Flow::Done);
             }
             // (a click on the ground: "there" begins some way before the spot)
-            let near = if z.is_some() { 24 } else { 96 };
             if (a.x - x).abs() > near || (a.y - y).abs() > near || game.state(crate::game::AVATAR).dead {
                 return Err(format!("{cmd}: not there, {}", situation(game)));
             }
