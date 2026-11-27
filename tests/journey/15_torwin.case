@@ -26,9 +26,15 @@ do: reach:Torwin;talk:Torwin;sayall;until:free/5000;t300;flag:torwinJumped;flag:
 expect: flag torwinJumped: 1
 expect: flag solvedMystery: 1
 do: pickup:396~1;pickup:832/0*
+do: carries:396/9
+expect: carries:396/9: 2
 expect: pickup:832/0*: in the backpack
 do: reach:Xavier;talk:Xavier;say:Hello, Brother Xavier.;say:I have found your Focus of healing!;until:free/3000;flag:fociReturned
 expect: flag fociReturned: 1
+# Xavier takes a focus of the pointing hand back (his script takes the
+# first one in the backpack: one is left, as before the theft)
+do: carries:396/9
+expect: carries:396/9: 1
 do: reach:Stellos;talk:Stellos;say:Poor Torwin.;say:Adept?;say:Final test?;say:How do I take this test?;say:bye;until:free/3000
 do: flag:permissionToAirWalk
 expect: flag permissionToAirWalk: 1

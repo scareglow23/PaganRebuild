@@ -725,6 +725,14 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             }
             println!("{cmd}: at {:?}", it.map(|i| (i.x, i.y, i.z)));
         }
+        "carries" => {
+            // carries:<shape>/<frame>  how many such things the Avatar carries
+            let (shape, frame) = arg.split_once('/').ok_or(format!("'{cmd}' expects <shape>/<frame>"))?;
+            let shape: u32 = shape.trim().parse().map_err(|_| format!("bad shape in '{cmd}'"))?;
+            let frame: u32 = frame.trim().parse().map_err(|_| format!("bad frame in '{cmd}'"))?;
+            let n = game.map().items.iter().filter(|it| !it.gone && it.shape == shape && it.frame == frame && game.root_container(it.id) == crate::game::AVATAR).count();
+            println!("{cmd}: {n}");
+        }
         "light" => {
             // light:<thing>  uses a candle if it is not burning yet
             let id = thing(game, arg)?;
