@@ -771,6 +771,20 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             println!("BYPASS flag {key} {} -> {val}: {why}", game.flag(key));
             game.set_flag(key, val)?;
         }
+        "train" => {
+            // train:<str>,<dex>,<int> <why>  NOT a player's move: raises the
+            // Avatar's attributes to what a player would have by then from
+            // fighting (the playthrough fights little) and heals him fully
+            let (set, why) = arg.split_once(' ').unwrap_or((arg, ""));
+            let v: Vec<i32> = set.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| format!("bad number in '{cmd}'"))).collect::<Result<_, _>>()?;
+            let [s, d, i] = v[..] else { return Err(format!("'{cmd}' expects str,dex,int")) };
+            let st = game.state_mut(crate::game::AVATAR);
+            println!("BYPASS attributes str {} dex {} int {} -> {s} {d} {i}: {why}", st.strength, st.dex, st.intelligence);
+            st.strength = st.strength.max(s);
+            st.dex = st.dex.max(d);
+            st.intelligence = st.intelligence.max(i);
+            st.hp = 2 * st.strength;
+        }
         "climb" => {
             // climb:<x>,<y>,<z>  a click on a higher spot: he walks there and pulls himself up the ledges on the way
             let v: Vec<i32> = arg.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| format!("bad number in '{cmd}'"))).collect::<Result<_, _>>()?;

@@ -3,6 +3,10 @@
 do: bypass:7839,24831,56,6 back from Lithos to the cemetery (in the game through the field with the stone symbol)
 do: reach:Vividos;talk:Vividos;say:I have met the Mountain King.;sayall
 expect: Vividos gave me the Key of the Scion
+# blackmoor from the mausoleum, for Open Ground at Alexis's grave by Carthax Lake
+# (the playthrough finds none on the way there)
+do: pickup:20268
+expect: pickup:20268: in the backpack
 # Lothian's body lies outside behind the mausoleum once Lithos has been
 # spoken to; the Key of the Scion on it buries her. Not found yet in the
 # playthrough (perhaps the way back over the stone symbol lays it there)

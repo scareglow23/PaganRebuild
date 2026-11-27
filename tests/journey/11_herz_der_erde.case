@@ -2,6 +2,9 @@
 # the Upper Catacombs (a recall pad below), Mariota's tomb in the Pit of
 # the Dead (the switch lowers its gates; the key in a box on her body),
 # the Conventicle of the Dead, Open Ground on its grave.
+# (a player has grown stronger by fighting by now; the playthrough avoids
+# fights and would still have strength 15 and 30 hit points)
+do: train:30,25,20 what fighting would have given a player so far
 do: bypass:10340,2879,48,50 out of the Zealan shrine back to the door of the Birthplace of Moriens (the shrine's puzzles backwards, and by the recall item a guard on the wall of Central Tenebrae blocks the guide)
 do: rest:28;reach:15600,6143,50;useon:814/0,13301;until:free/3000;t100
 expect: flag postEarthQuake: 1
