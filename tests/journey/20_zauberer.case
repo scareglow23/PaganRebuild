@@ -4,7 +4,7 @@
 # she destroys Vardion, and Malchir accepts the Avatar as a novice.
 do: operate:833/0;say:Upper Catacombs ;until:free/2000;t100
 do: walk:21503,11167,0;keys:4,8;t30;keys:4,8;t30
-do: reach:22400,6306,50;guideto:22560,6420,49;guidewalk:20;guidewalk:20;keys:2,10;t30
+do: reach:22560,6420,49
 do: bypass:21279,15700,72,12 to the recall pad of Daemon's Crag (the way north through the Upper Catacombs 2: the gate between two metal walls, the lava where Beren waits, Air Walk over it, the shore and the cave, the guide knows no way into map 12)
 do: t30;flag:sawDaemonsCragTeleporter
 expect: flag sawDaemonsCragTeleporter: 1

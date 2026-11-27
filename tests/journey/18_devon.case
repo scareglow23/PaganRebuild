@@ -23,7 +23,7 @@ do: until:free|ask/3000;say:Goodbye.;until:free/2000
 do: bypass:13240,11928,48,40 from the Plateau to the palace in Tenebrae (the guide knows no way down)
 # the sealed wall: the new scroll (the older one of the same look is for the Zealan doors)
 do: reach:2486,4714,40;reach:3574,4738,40;operate:827/0+;page;page;until:free/2000;t300
-do: reach:3839,4760,40;operate:19060;page;page;page;until:ask/3000;say:I'll go quietly.
+do: reach:3839,4760,40;operate:607/0*;page;page;page;until:ask/3000;say:I'll go quietly.
 do: until:ask/20000;say:Devon is the rightful heir!;until:ask|free/20000;say:I have proof!
 do: until:free/30000;t300;flag:devonInRule
 expect: flag devonInRule: 1

@@ -14,34 +14,37 @@ do: pickup:21679;pickup:21673;pickup:21674
 # (the third one leaves him standing on the table)
 do: walk:14100,18300,56;pickup:21675;pickup:21676;pickup:21795
 do: operate:21653;t20;pickup:454/8^21653;pickup:454/8^21653
-do: reach:14116,19148,12;pickup:21845;pickup:21840;pickup:21839;pickup:21846
+do: reach:14116,19148,12;pickup:21845;pickup:21839;pickup:21846
+# (the ash on the table there is out of reach from where the guide ends:
+# Vardion's house has one)
+do: reach:16650,16050,12;pickup:21524
 do: bypass:18750,16200,40 back into Bane's house (the guide stops before its steps)
 # the test: from now on he must not leave the house
 do: talk:Bane;say:I am ready to be tested.;say:Yes.;until:free|ask/5000;flag:sponsorTest
 expect: flag sponsorTest: 1
 # Flash: red at the aphelion and both perivolcanae; ash at both
-# mesostelae, pumice at the aphelion
-do: pickup:22198;walk:18735,15990;putat:21655:18838,15958,40
+# mesostelae, pumice at the aphelion. (The candles on the pentacle are put
+# there by a script, their numbers differ: named by where they stand.)
+do: walk:18750,16220,40;pickup:454%18838,15958;walk:18735,15990;putat:21655:18838,15958,40
 do: putat:21676:18806,15976,40,12
-do: walk:18735,15990;putat:21840:18700,16097,40,12;putat:21675:18792,16072,40,12
+do: walk:18735,15990;putat:21524:18700,16097,40,12;putat:21675:18792,16072,40,12
 do: walk:18750,16220,40;putat:21679:18751,16031,40,40
-do: light:22199;light:21655;light:22197;light:22196;light:22200;walk:18750,16220,40;operate:7317;t200;item:21679
+do: light:454%18809,16089;light:21655;light:454%18712,15893;light:454%18613,15992;light:454%18678,16118;walk:18750,16220,40;operate:7317;t200;item:21679
 expect: flags 0004 q 7
 # (the ash in Bane's pouch only now: taken before, it joins the first
 # ash and goes with it)
 do: operate:21549;t20;pickup:398/0^21549
 # Flame Bolt: red at perivolcan ze, mesostel pa and the aphelion; ash at
 # mesostel pa, pumice at perivolcan ze, iron at mesostel ze
-do: pickup:21655;pickup:22197;walk:18735,15990;putat:22198:18838,15958,40;putat:21655:18712,15893,40
+do: walk:18735,15990;pickup:454%18712,15893;putat:21655:18712,15893,40;putat:454/12:18838,15958,40
 do: walk:18735,15990;putat:21550:18806,15976,40,12;walk:18790,15930;putat:21839:18655,16004,40,12;putat:21673:18700,16097,40,12
-do: light:22199;light:22198;light:21655;light:22196;light:22200;walk:18750,16220,40;operate:7317;t200;item:21679
+do: light:454%18809,16089;light:454%18838,15958;light:21655;light:454%18613,15992;light:454%18678,16118;walk:18750,16220,40;operate:7317;t200;item:21679
 expect: flags 0004 q 10
 # Endure Heat on the rod: red at both perivolcanae; obsidian at both of
 # them, iron at the aphelion
-do: pickup:21679;pickup:22199;pickup:22198;pickup:21655
-do: walk:18735,15990;putat:21656:18838,15958,40;putat:21655:18809,16089,40;putat:22199:18712,15893,40
+do: pickup:21679;walk:18735,15990;pickup:21655;putat:454%18809,16089:18712,15893,40;putat:21655:18809,16089,40;pickup:454%18838,15958;putat:21656:18838,15958,40
 do: walk:18735,15990;putat:21674:18718,15925,40,12;walk:18790,15930;putat:21846:18655,16004,40,12;walk:18750,16220,40;putat:21845:18777,16057,40,12;putat:21795:18751,16031,40,40
-do: light:21655;light:21656;light:22199;light:22196;light:22200;walk:18750,16220,40;operate:7317;t200;item:21795
+do: light:21655;light:21656;light:454%18712,15893;light:454%18613,15992;light:454%18678,16118;walk:18750,16220,40;operate:7317;t200;item:21795
 expect: flags 0404 q 12
 do: flag:spellsCast
 expect: flag spellsCast: 3

@@ -187,6 +187,18 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
             .map(|it| it.id)
             .ok_or(format!("no {what} here"));
     }
+    // <shape>%<x>,<y>  such a thing in the world lying at that place (the
+    // candles a script puts on a pentacle: their numbers differ each time)
+    if let Some((shape, at)) = spec.split_once('%') {
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let (x, y) = at.split_once(',').ok_or(format!("'{spec}' expects <shape>%<x>,<y>"))?;
+        let (x, y): (i32, i32) = (x.trim().parse().map_err(|_| format!("bad x in '{spec}'"))?, y.trim().parse().map_err(|_| format!("bad y in '{spec}'"))?);
+        return game.map().items.iter()
+            .filter(|it| !it.gone && it.in_world() && it.shape == shape && (it.x - x).abs() <= 40 && (it.y - y).abs() <= 40)
+            .min_by_key(|it| (it.x - x).abs() + (it.y - y).abs())
+            .map(|it| it.id)
+            .ok_or(format!("no {shape} at {x},{y}"));
+    }
     // <shape>~<quality>  the nearest such thing in the world with that
     // quality (the levers by the Zealan cage: their tasks are shuffled
     // anew by chance, which one opens the cage is told by its quality)
@@ -383,10 +395,18 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                     continue;
                 }
                 let before = game.avatar();
+                let hp = game.state(crate::game::AVATAR).hp;
                 spent += follow(game, 6)?;
                 let a = game.avatar();
                 let waiting = game.guide.route.is_empty();
                 stuck = if (a.x, a.y, a.z) == (before.x, before.y, before.z) && !waiting { stuck + 1 } else { 0 };
+                // hit while he gets no further (in a doorway, a skeleton from
+                // behind): he defends himself, then goes on
+                if stuck > 0 && game.state(crate::game::AVATAR).hp < hp && enemies(game) > 0 {
+                    spent += fight_off(game, STEP_TICKS, cmd)?;
+                    stuck = 0;
+                    continue;
+                }
                 if stuck >= 16 {
                     return Err(format!("{cmd}: stuck on the way, {}", situation(game)));
                 }
@@ -719,8 +739,15 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             // pickup:<thing>  the right click that puts a thing into the backpack
             let id = thing(game, arg)?;
             wait_for(game, "free", STEP_TICKS, cmd)?;
-            // out of reach on the ground: he walks up to it first
-            if let Some(it) = game.map().get(id).copied().filter(|it| it.in_world() && !game.can_drag(id)) {
+            // out of reach on the ground: he walks up to it first (someone
+            // in the way: a player waits a moment and tries again)
+            for attempt in 0..3 {
+                let Some(it) = game.map().get(id).copied().filter(|it| it.in_world() && !game.can_drag(id)) else { break };
+                if attempt > 0 {
+                    for n in 0..90 {
+                        tick(game, n);
+                    }
+                }
                 game.start_walk(it.x, it.y);
                 // (on its level: not down over an edge to below it)
                 game.orders.walk_level = Some(it.z);

@@ -4,10 +4,7 @@
 # Alexis on the cliff (map 28) frees her.
 do: operate:833/0;say:Upper Catacombs ;until:free/2000;t100
 do: walk:21503,11167,0;keys:4,8;t30;keys:4,8;t30
-# (following the guide he stops at the edge of the strip that leads to the
-# next map, and the door behind him closes on him: arrow by arrow instead)
-do: reach:22400,6306,50;guideto:22560,6420,49;guidewalk:20;guidewalk:20;keys:2,10;t30
-expect: keys:2,10: map 49
+do: reach:22560,6420,49
 do: reach:22651,12315,49
 do: bypass:22740,22600,48 to the door of Carthax Lake (electric gates, a leap over a lava pit and the gate lowered by its switch)
 do: useon:232/3,20619;operate:20619;t60;walk:22740,22800;walk:22740,23100;t60
