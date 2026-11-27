@@ -211,6 +211,17 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
             .map(|it| it.id)
             .ok_or(format!("no {what} in {owner}"));
     }
+    // <shape>/<frame>+  the one of several such carried things that came
+    // last into his pack (two scrolls of Mythran's that look the same)
+    if let Some(what) = spec.strip_suffix('+') {
+        let (shape, frame) = what.split_once('/').ok_or(format!("'{spec}' expects <shape>/<frame>+"))?;
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let frame: u32 = frame.parse().map_err(|_| format!("bad frame in '{spec}'"))?;
+        return game.map().items.iter()
+            .rfind(|it| !it.gone && it.shape == shape && it.frame == frame && game.root_container(it.id) == crate::game::AVATAR)
+            .map(|it| it.id)
+            .ok_or(format!("the Avatar carries no {what}"));
+    }
     if let Some((shape, frame)) = spec.split_once('/') {
         let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
         let frame: u32 = frame.parse().map_err(|_| format!("bad frame in '{spec}'"))?;
