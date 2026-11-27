@@ -112,6 +112,8 @@ usage: PaganRebuild [options]
                       pixels, e.g. 2560x1440 for 16:9 videos (default: size x scale)
   --no-sound          run without sound effects, speech and music
   --no-menu           go straight into a new game: no introduction, menu or name entry
+  --load <save>       start with this saved game: a slot number of the savegame book
+                      or the path of a .sav file (copies from elsewhere, e.g. a test run)
   --screenshot <png>  render one frame to a PNG file and exit
   --do <commands>     with --screenshot: run test commands first, separated by ';'
                         t<n>           run n game ticks
@@ -209,6 +211,7 @@ struct Args {
     no_sound: bool,
     cheat: bool,
     no_menu: bool,
+    load: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -225,6 +228,7 @@ fn parse_args() -> Result<Args, String> {
         no_sound: false,
         cheat: false,
         no_menu: false,
+        load: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -260,6 +264,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-sound" => a.no_sound = true,
             "--cheat" => a.cheat = true,
             "--no-menu" => a.no_menu = true,
+            "--load" => a.load = Some(val()?),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
@@ -414,7 +419,15 @@ fn new_game(args: &Args) -> Result<Game, Box<dyn Error>> {
 fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let mut game = new_game(&args)?;
     // straight into the world for tests and for looking at a certain place
-    let with_title = args.screenshot.is_none() && !args.no_menu && args.map.is_none() && args.pos.is_none();
+    let with_title = args.screenshot.is_none() && !args.no_menu && args.map.is_none() && args.pos.is_none() && args.load.is_none();
+    if let Some(save) = &args.load {
+        // a slot of the savegame book, or a file
+        let path = match save.parse::<usize>() {
+            Ok(slot) => game.save_path(slot).ok_or("no folder for savegames (APPDATA is not set)")?,
+            Err(_) => std::path::PathBuf::from(save),
+        };
+        game.load_file(&path).map_err(|e| format!("--load {}: {e}", path.display()))?;
+    }
     if with_title {
         game.start_title();
     }

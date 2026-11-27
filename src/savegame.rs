@@ -504,6 +504,11 @@ impl Game {
 
     pub fn load_from(&mut self, slot: usize) -> Result<(), String> {
         let path = self.save_path(slot).ok_or("no folder for savegames (APPDATA is not set)")?;
+        self.load_file(&path)
+    }
+
+    /// Loads a saved game from a file (the start option --load).
+    pub fn load_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         // (a save still being written in the background is finished first)
         wait_for_saves();
         let bytes = std::fs::read(&path).map_err(|_| "there is no saved game yet".to_string())?;
