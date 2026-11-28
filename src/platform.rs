@@ -19,7 +19,7 @@
 //! waits for the next refresh when the previous one is still waiting.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -175,7 +175,7 @@ fn key_of(event: &winit::event::KeyEvent) -> Option<Key> {
         ',' => Some(Comma),
         '.' => Some(Period),
         '-' => Some(Minus),
-        // the key right of 0/ß: "=" on English keyboards, "+" on German ones
+        // the key right of 0/ÃŸ: "=" on English keyboards, "+" on German ones
         '=' | '+' => Some(Equal),
         '\'' => Some(Apostrophe),
         _ => None,
@@ -191,6 +191,8 @@ struct Gpu {
     config: wgpu::SurfaceConfiguration,
     /// The picture, smoothed and stretched to the window (gpuscale.rs).
     scaler: crate::gpuscale::Scaler,
+    /// How long the last `draw` waited for the window's buffer (F2).
+    acquire: Duration,
 }
 
 impl Gpu {
@@ -232,7 +234,7 @@ impl Gpu {
         };
         surface.configure(&device, &config);
         let scaler = crate::gpuscale::Scaler::new(&device, format);
-        Ok(Gpu { surface, device, queue, config, scaler })
+        Ok(Gpu { surface, device, queue, config, scaler, acquire: Duration::ZERO })
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -253,7 +255,10 @@ impl Gpu {
     /// window, black around it; waits if the screen has not taken the one
     /// before yet. False if nothing could be shown.
     fn draw(&mut self, rect: (u32, u32, u32, u32)) -> bool {
-        let frame = match self.surface.get_current_texture() {
+        let started = Instant::now();
+        let got = self.surface.get_current_texture();
+        self.acquire = started.elapsed();
+        let frame = match got {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 self.surface.configure(&self.device, &self.config);
@@ -517,6 +522,10 @@ pub struct Window {
     wheel: Option<(f32, f32)>,
     /// Wait for the desktop's refresh before handing over (see `desktop_refresh`).
     desktop_pace: bool,
+    /// The last hand-over in parts (F2): waiting for the desktop, taking
+    /// the picture (with the smoothing), waiting for the window's buffer,
+    /// drawing and presenting.
+    pub hand_over: [Duration; 4],
     /// The picture fills the whole window, whatever its proportions (the
     /// game then shows more of the world to the sides or above and below).
     fill: bool,
@@ -553,7 +562,7 @@ impl Window {
             key_map: Default::default(),
         };
         let desktop_pace = cfg!(windows) && !crate::debug::env().no_dwm;
-        let mut win = Window { events, app, logical: (w, h), pressed: Vec::new(), typed: String::new(), wheel: None, desktop_pace, fill: false,
+        let mut win = Window { events, app, logical: (w, h), pressed: Vec::new(), typed: String::new(), wheel: None, desktop_pace, hand_over: [Duration::ZERO; 4], fill: false,
             pads: gilrs::Gilrs::new().ok(), pad_events: Vec::new(), pad_next: Vec::new(), stick: (0.0, 0.0), right_stick: (0.0, 0.0), pad_held: Default::default(), virtual_down: Default::default(), virtual_buttons: [false; 2] };
         // the window is made when the event loop starts
         for _ in 0..100 {
@@ -837,17 +846,26 @@ impl Window {
         let rect = self.fit();
         match &mut self.app.gpu {
             Some(g) if !minimized => {
+                let mut split = [Duration::ZERO; 4];
                 for i in 0..times.max(1) {
+                    let t = Instant::now();
                     if self.desktop_pace {
                         desktop_refresh();
                     }
+                    split[0] += t.elapsed();
                     if i == 0 {
+                        let t = Instant::now();
                         g.upload(pixels, w as u32, h as u32, look, world);
+                        split[1] += t.elapsed();
                     }
+                    let t = Instant::now();
                     if !g.draw(rect) {
                         std::thread::sleep(Duration::from_millis(8));
                     }
+                    split[2] += g.acquire;
+                    split[3] += t.elapsed().saturating_sub(g.acquire);
                 }
+                self.hand_over = split;
             }
             // nothing to show it in: keep the pace anyway
             _ => std::thread::sleep(Duration::from_millis(16)),

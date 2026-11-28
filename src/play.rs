@@ -1565,7 +1565,9 @@ impl Play {
         if let Some(fps) = &self.fps {
             if let Some(font) = &self.game.data.font {
                 let ts = self.game.text_scale();
-                font.draw_at(&mut self.shown, fps.text(), 4, 4 + font.height_at(ts), &self.game.data.pal, ts);
+                for (n, line) in fps.text().iter().enumerate() {
+                    font.draw_at(&mut self.shown, line, 4, 4 + (n as i32 + 1) * font.height_at(ts), &self.game.data.pal, ts);
+                }
             }
         }
         let t_vsync = Instant::now();
@@ -1577,11 +1579,12 @@ impl Play {
         let times = self.pacer.refreshes();
         show(&mut self.window, &self.shown, &mut self.upscaled, times)?;
         self.pacer.shown();
+        let refreshes = times;
+        let times = PictureTimes { start: loop_start, draw: t_draw, present: t_present, hand_over: t_vsync, end: Instant::now() };
         if let Some(fps) = &mut self.fps {
-            fps.count(t_vsync - loop_start);
+            fps.count(&times, self.window.hand_over, refreshes);
         }
         if let Some(ft) = &mut self.frame_times {
-            let times = PictureTimes { start: loop_start, draw: t_draw, present: t_present, hand_over: t_vsync, end: Instant::now() };
             let (surf, window, every) = (&self.surf, &self.window, self.pacer.every());
             ft.add(&times, self.pacer.period(), || format!("view {}x{} window {:?}, every {every} refreshes", surf.width, surf.height, window.display_size()));
         }

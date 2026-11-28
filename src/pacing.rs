@@ -103,29 +103,42 @@ impl Pacer {
 /// getting it ready, without the waiting), counted for a second at a time.
 pub struct Fps {
     count: u32,
-    work: Duration,
+    /// Summed up: the work, then its parts (game, drawing, getting ready),
+    /// then the hand-over's parts (see `Window::hand_over`).
+    sums: [Duration; 8],
+    /// Pictures shown for two refreshes.
+    doubled: u32,
     since: Instant,
-    text: String,
+    text: [String; 2],
 }
 
 impl Fps {
     pub fn new() -> Fps {
-        Fps { count: 0, work: Duration::ZERO, since: Instant::now(), text: String::from("...") }
+        Fps { count: 0, sums: [Duration::ZERO; 8], doubled: 0, since: Instant::now(), text: [String::from("..."), String::new()] }
     }
 
-    /// What is shown in the corner.
-    pub fn text(&self) -> &str {
+    /// What is shown in the corner, line by line.
+    pub fn text(&self) -> &[String; 2] {
         &self.text
     }
 
-    /// One more picture, which took `work`.
-    pub fn count(&mut self, work: Duration) {
+    /// One more picture: its times, the hand-over's parts and for how many
+    /// refreshes it was shown.
+    pub fn count(&mut self, t: &PictureTimes, hand_over: [Duration; 4], times: u32) {
+        let parts = [t.hand_over - t.start, t.draw - t.start, t.present - t.draw, t.hand_over - t.present];
+        for (s, d) in self.sums.iter_mut().zip(parts.into_iter().chain(hand_over)) {
+            *s += d;
+        }
         self.count += 1;
-        self.work += work;
+        self.doubled += (times > 1) as u32;
         let secs = self.since.elapsed().as_secs_f64();
         if secs >= 1.0 {
-            self.text = format!("{:.0} FPS  {:.1} ms", self.count as f64 / secs, self.work.as_secs_f64() * 1000.0 / self.count as f64);
-            (self.count, self.work, self.since) = (0, Duration::ZERO, Instant::now());
+            let ms = |i: usize| self.sums[i].as_secs_f64() * 1000.0 / self.count as f64;
+            self.text = [
+                format!("{:.0} FPS  {:.1} ms", self.count as f64 / secs, ms(0)),
+                format!("L {:.1} Z {:.1} B {:.1}  D {:.1} H {:.1} W {:.1} A {:.1}  x2 {}", ms(1), ms(2), ms(3), ms(4), ms(5), ms(6), ms(7), self.doubled),
+            ];
+            (self.count, self.sums, self.doubled, self.since) = (0, [Duration::ZERO; 8], 0, Instant::now());
         }
     }
 }
