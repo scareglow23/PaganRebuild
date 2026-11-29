@@ -61,6 +61,11 @@ pub struct Target {
     pub name: String,
     /// A person to go to (0: a place): the place moves with them.
     pub person: u16,
+    /// The height to arrive at (None: any). Only the tests give one: a
+    /// place under an upper floor (the throne room of the palace) is
+    /// otherwise as soon reached upstairs as on the floor below.
+    #[serde(default)]
+    pub z: Option<i32>,
 }
 
 /// A teleporter: where it is, how far its range reaches, and where it leads.
@@ -271,6 +276,10 @@ impl Game {
     fn start_search(&mut self, leg: Leg) {
         let av = self.avatar();
         let pad = self.data.infos.get(av.shape as usize).map_or((64, 64), |si| (si.x * 32, si.y * 32));
+        let level = match leg {
+            Leg::Place => self.guide.target.as_ref().and_then(|t| t.z),
+            Leg::Teleporter(_) => None,
+        };
         let (goal, link) = match leg {
             Leg::Place => {
                 let Some(t) = &self.guide.target else { return };
@@ -305,7 +314,7 @@ impl Game {
         std::thread::spawn(move || {
             let near = |it: &Item| match &link {
                 Some(l) => in_range(l, (it.x, it.y, it.z), pad),
-                None => (it.x - goal.0).abs() <= ARRIVED / 2 && (it.y - goal.1).abs() <= ARRIVED / 2,
+                None => (it.x - goal.0).abs() <= ARRIVED / 2 && (it.y - goal.1).abs() <= ARRIVED / 2 && level.is_none_or(|z| (it.z - z).abs() <= 8),
             };
             let found = crate::path::long_way(&map, &infos, &av, goal, near, MOST_NODES, EAGER);
             let _ = tx.send(found);
@@ -376,7 +385,7 @@ impl Game {
             }
         }
         let av = self.avatar();
-        if target.map == self.cur_map && (av.x - target.x).abs() <= ARRIVED && (av.y - target.y).abs() <= ARRIVED {
+        if target.map == self.cur_map && (av.x - target.x).abs() <= ARRIVED && (av.y - target.y).abs() <= ARRIVED && target.z.is_none_or(|z| (av.z - z).abs() <= 8) {
             let text = self.tr([
                 format!("Ziel erreicht: {}", target.name),
                 format!("Destination atteinte : {}", target.name),

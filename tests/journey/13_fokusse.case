@@ -1,0 +1,49 @@
+# Chapter 13: the foci. The recall pad of Argentrock Isle, the silver mine
+# in the caves under the monastery (Stellos's key), eight pieces of silver
+# ore, Korick in Tenebrae forges a focus from each, the foci on the Altar
+# of Focus in the monastery.
+do: reach:25055,19903,37,80;t30;flag:sawArgentrockIsleTeleporter
+expect: flag sawArgentrockIsleTeleporter: 1
+# the mine: through the teleporter in the monastery cellar into the caves,
+# the door opened with Stellos's key
+do: reach:7960,3455,37;useon:82:8,31049;operate:31049;t60
+expect: useon:82:8,31049: (frame, quality) Some((3, 1032)) -> Some((3, 8))
+do: pickup:31054;reach:12646,5946,37;pickup:31106;reach:14623,3871,37;pickup:31056
+do: reach:14751,5343,37;pickup:31100
+# (the guide finds no way through the narrow pass east, a click there does)
+do: reach:15895,5191,37;walk:16500,5216
+do: reach:16959,4895,37;pickup:31094;reach:17087,5695,37;pickup:31108
+# two of the mine's creatures may come here (when, depends on the time taken
+# before): fought off first
+do: fightoff;rest:28
+do: reach:17311,5471,37;pickup:31105;reach:17855,5663,37;pickup:31109
+# Korick makes a focus from each piece
+do: bypass:12200,16520,48,39 to Korick in Tenebrae (the recall item knows the Plateau and the Upper Catacombs, from neither does the guide find the way to Tenebrae)
+do: talk:Korick
+do: say:Make me a focus.;say:Yes;say:sextant;say:Make me a focus.;say:Yes;say:pointing hand
+do: say:Make me a focus.;say:Yes;say:open hand;say:Make me a focus.;say:Yes;say:bracer
+do: say:Make me a focus.;say:Yes;say:chain;say:Make me a focus.;say:Yes;say:fist
+do: say:Make me a focus.;say:Yes;say:open eye;say:Make me a focus.;say:Yes;say:closed eye
+do: say:Farewell;until:free/2000
+expect: say:closed eye: closed eye
+# back by the recall item, the foci on the altar
+do: operate:833/0;say:Argentrock Isle ;until:free/2000;t100
+do: reach:18438,18400,37,72
+# one at a time from the same spot: he kneels, the altar glows, the focus
+# is charged (frame + 8, the open eye 16 -> 17); a second one put on the
+# altar while he still kneels is not taken
+do: walk:18467,18403,72;dropat:396/0:272,198;t400;pickup:396/8*
+do: walk:18467,18403,72;dropat:396/1:272,198;t400;pickup:396/9*
+do: walk:18467,18403,72;dropat:396/2:272,198;t400;pickup:396/10*
+do: walk:18467,18403,72;dropat:396/3:272,198;t400;pickup:396/11*
+do: walk:18467,18403,72;dropat:396/4:272,198;t400;pickup:396/12*
+do: walk:18467,18403,72;dropat:396/6:272,198;t400;pickup:396/14*
+do: walk:18467,18403,72;dropat:396/7:272,198;t400;pickup:396/15*
+do: walk:18467,18403,72;dropat:396/16:272,198;t400;pickup:396/17*
+do: flag:hasOwnFoci
+expect: flag hasOwnFoci: 1
+expect: pickup:396/17*: in the backpack
+# Stellos sends him to the third test
+do: reach:Stellos;talk:Stellos;say:I have constructed my Foci.;sayall;until:free/3000;journal:text
+expect: For the third test I must go into the caves beneath the monastery again
+reject: actor 1: hp 0

@@ -1,0 +1,21 @@
+# Chapter 20: the Sorcerers' Enclave on Daemon's Crag (map 12). Bane takes
+# him as her novice for Vardion's Truename; Vardion, rebuffed and then
+# appeased, takes him too and gives his Truename, Morduin. Told to Bane,
+# she destroys Vardion, and Malchir accepts the Avatar as a novice.
+do: operate:833/0;say:Upper Catacombs ;until:free/2000;t100
+do: walk:21503,11167,0;keys:4,8;t30;keys:4,8;t30
+do: reach:22560,6420,49
+do: bypass:21279,15700,72,12 to the recall pad of Daemon's Crag (the way north through the Upper Catacombs 2: the gate between two metal walls, the lava where Beren waits, Air Walk over it, the shore and the cave, the guide knows no way into map 12)
+do: t30;flag:sawDaemonsCragTeleporter
+expect: flag sawDaemonsCragTeleporter: 1
+do: reach:Bane;talk:Bane;sayall;until:free/3000;flag:baneJoined
+expect: flag baneJoined: 1
+do: bypass:16480,16100,40 to Vardion's house (the guide finds no way out of Bane's)
+do: talk:Vardion;say:It is my business, not yours.;say:Forgive me. I have offended you.;say:Who are you?
+do: say:First Acolyte. What is that?;say:You have dealings with Tenebrae?;say:Shrewd bargaining on both sides.;say:Yes.
+do: sayall;until:free/3000;flag:vardionJoined
+expect: flag vardionJoined: 1
+do: bypass:18479,16044,40 back into Bane's house (the guide stops before it)
+do: talk:Bane;say:Yes.;say:Morduin;until:free|ask/20000;t300;flag:acolyteKilled
+expect: flag acolyteKilled: 2
+reject: actor 1: hp 0

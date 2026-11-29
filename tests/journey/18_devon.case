@@ -1,0 +1,33 @@
+# Chapter 18: Hydros free, and Devon. On her platform (the lake is map 26
+# now) Hydros mocks him and goes for Devon, the descendant of her jailer.
+# Devon is in the palace dungeon; Salkind speaks of the log book; Mythran's
+# scroll opens the sealed evidence chamber, Bentic's journal there names
+# Devon the rightful heir. Caught and brought to the dock, he says so and
+# has the proof: Devon defeats Mordea and rules.
+# (in the walkthrough this comes early, after the first visit to Mythran;
+# the playthrough catches up on it here, before the Tear of the Seas)
+do: operate:833/0;say:Carthax Lake ;until:free/2000;t100
+do: bypass:20106,14322,120 onto Hydros's platform (the guide does not find the broken bridge)
+do: until:free/8000;t300
+# the guide finds no way from the Plateau to Tenebrae
+do: operate:833/0;say:Plateau ;until:free/2000;t100
+do: bypass:13240,11928,48,40 from the Plateau to the palace in Tenebrae (the guide knows no way down)
+# (Devon walks about in his cell: wait until he is by the bars)
+do: reach:2486,4714,40;operate:4236;t60;reach:2658,3766,40;until:near=Devon,48,2420,3850/30000
+# (a creature of the dungeon may have followed him: while it fights him, Devon does not talk)
+do: fightoff;until:near=Devon,48,2420,3850/30000
+do: talk:Devon;sayall;until:free/3000;flag:helpDevon
+expect: flag helpDevon: 1
+do: reach:Salkind;talk:Salkind;sayall;until:free/3000
+expect: sayall: What log book?
+do: operate:833/0;say:Plateau ;until:free/2000;t100
+do: reach:Mythran;talk:Mythran;say:Hello, Mythran.;say:I wish to buy scrolls.;say:Aye.;say:I will pay that.
+do: until:free|ask/3000;say:Goodbye.;until:free/2000
+do: bypass:13240,11928,48,40 from the Plateau to the palace in Tenebrae (the guide knows no way down)
+# the sealed wall: the new scroll (the older one of the same look is for the Zealan doors)
+do: reach:2486,4714,40;reach:3574,4738,40;operate:827/0+;page;page;until:free/2000;t300
+do: reach:3839,4760,40;operate:607/0*;page;page;page;until:ask/3000;say:I'll go quietly.
+do: until:ask/20000;say:Devon is the rightful heir!;until:ask|free/20000;say:I have proof!
+do: until:free/30000;t300;flag:devonInRule
+expect: flag devonInRule: 1
+reject: actor 1: hp 0

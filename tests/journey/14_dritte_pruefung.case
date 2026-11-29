@@ -1,0 +1,12 @@
+# Chapter 14: the third test. A wounded torax lies in the caves under the
+# monastery (north-west, behind the field of blue crystal); the focus of
+# the pointing hand heals it. Stellos then tells of Brother Xavier's
+# missing focus.
+do: reach:5951,2800,37
+do: bypass:3359,3135,8 to the wounded torax (the guide's way drops 64 down a ledge at 4255,3007 and he does not step off it)
+do: useon:396/9,209~0;t1500;flag:passedThirdTest
+expect: flag passedThirdTest: 1
+do: operate:833/0;say:Argentrock Isle ;until:free/2000;t100
+do: reach:Stellos;talk:Stellos;say:I have passed the third test.;sayall;until:free/3000;flag:focusMissing
+expect: flag focusMissing: 1
+reject: actor 1: hp 0

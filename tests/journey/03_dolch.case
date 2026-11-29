@@ -11,10 +11,21 @@ expect: I promised Vividos to bring back the dagger
 # midnight) she talks
 do: reach:Library;waithour:1;reach:Aramina;talk:Aramina
 do: say:I'm looking for a dagger.;say:Are you certain?;say:You won't get into trouble.;say:It's in a chest?;say:I promise.;say:bye
-do: reach:Palace;reach:12622,9080;pickup:18562
-do: walk:13439,8400;useon:18562,18525;operate:18525
-do: walk:12820,8000;useon:82:48,18439;operate:18439
-do: walk:12700,7900;useon:82:48,18443;operate:18443;operate:18444;pickup:18445
-do: reach:Vividos;talk:Vividos;sayall;until:free/20000
+# the throne room on the floor (the palace has an upper floor above it:
+# a place without a height the guide reaches as soon upstairs), beside
+# the throne; the key lies under the skull pillow: the pillow first
+do: reach:12710,9040,40,48;pickup:18563;pickup:18562
+# to the door of her bedroom (in front of it: behind it is still locked)
+do: walk:13400,8530;useon:18562,18525;operate:18525
+# round the middle of her bedroom (an egg there wakes her: from x 12880 to
+# 13456, y 7760 to 8208), along the south wall and up the west side, to
+# the closet door
+do: t30;walk:13380,8380;walk:13380,8320;walk:12850,8320;walk:12850,7960;useon:82:48,18439;operate:18439
+do: t30;walk:12700,7900;useon:82:48,18443;operate:18443;operate:18444;pickup:18445
+# out the same way round (the guide would lead straight across her room)
+do: walk:12850,8000;walk:12850,8320;walk:13380,8320;walk:13380,8452;walk:13400,8540
+# first down the street south of the palace (the guide led onto a walkway
+# at height 96 there, east of 13852,11020, and could not get down from it)
+do: reach:13240,11928,40,48;reach:Vividos;talk:Vividos;sayall;until:free/20000
 expect: In the Ceremony of Eternity he sent Lothian to Lithos
 do: journal:text

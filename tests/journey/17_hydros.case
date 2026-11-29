@@ -1,0 +1,25 @@
+# Chapter 17: Carthax Lake. From the Upper Catacombs into the Upper
+# Catacombs 2, the door of the Key of the Scion to Carthax Lake, its recall
+# pad, Hydros in the middle of the lake; Open Ground at the grave of
+# Alexis on the cliff (map 28) frees her.
+do: operate:833/0;say:Upper Catacombs ;until:free/2000;t100
+do: walk:21503,11167,0;keys:4,8;t30;keys:4,8;t30
+do: reach:22560,6420,49
+do: reach:22651,12315,49
+do: bypass:22740,22600,48 to the door of Carthax Lake (electric gates, a leap over a lava pit and the gate lowered by its switch)
+do: useon:232/3,20619;operate:20619;t60;walk:22740,22800;walk:22740,23100;t60
+expect: useon:232/3,20619: (frame, quality) Some((1, 1096)) -> Some((1, 72))
+do: reach:19808,9472,16,112;t30;flag:sawCarthaxLakeTeleporter
+expect: flag sawCarthaxLakeTeleporter: 1
+do: reach:19831,13000,16
+do: bypass:20250,14250,120 onto Hydros's platform (the stone bridge with broken spots and the white bridge are not found by the guide)
+do: until:ask/5000;sayall;until:free/5000;flag:metHydros
+expect: flag metHydros: 1
+# Alexis's grave: the guide loops between two teleporters on map 28
+do: operate:833/0;say:Carthax Lake ;until:free/2000;t100
+do: reach:9340,12420,28;reach:5876,11604,28
+do: bypass:10847,6399,104 past the spiked wall, the gates with their levers and the trolls to the cliff with Alexis's grave
+do: reach:10943,4735,28;packin:395/2,637:0,1;packin:395/15,637:0,1;useon:232:0,637:0
+do: operate:746/4;t400;flag:hydrosFree
+expect: flag hydrosFree: 1
+reject: actor 1: hp 0

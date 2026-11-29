@@ -187,6 +187,31 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
             .map(|it| it.id)
             .ok_or(format!("no {what} here"));
     }
+    // <shape>%<x>,<y>  such a thing in the world lying at that place (the
+    // candles a script puts on a pentacle: their numbers differ each time)
+    if let Some((shape, at)) = spec.split_once('%') {
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let (x, y) = at.split_once(',').ok_or(format!("'{spec}' expects <shape>%<x>,<y>"))?;
+        let (x, y): (i32, i32) = (x.trim().parse().map_err(|_| format!("bad x in '{spec}'"))?, y.trim().parse().map_err(|_| format!("bad y in '{spec}'"))?);
+        return game.map().items.iter()
+            .filter(|it| !it.gone && it.in_world() && it.shape == shape && (it.x - x).abs() <= 40 && (it.y - y).abs() <= 40)
+            .min_by_key(|it| (it.x - x).abs() + (it.y - y).abs())
+            .map(|it| it.id)
+            .ok_or(format!("no {shape} at {x},{y}"));
+    }
+    // <shape>~<quality>  the nearest such thing in the world with that
+    // quality (the levers by the Zealan cage: their tasks are shuffled
+    // anew by chance, which one opens the cage is told by its quality)
+    if let Some((shape, q)) = spec.split_once('~') {
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let q: u16 = q.parse().map_err(|_| format!("bad quality in '{spec}'"))?;
+        let av = game.avatar();
+        return game.map().items.iter()
+            .filter(|it| !it.gone && it.parent == 0 && it.shape == shape && it.quality == q)
+            .min_by_key(|it| (it.x - av.x).abs() + (it.y - av.y).abs() + (it.z - av.z).abs())
+            .map(|it| it.id)
+            .ok_or(format!("no {shape} with quality {q} here"));
+    }
     // <shape>/<frame>^<container>  a thing in a container (a body, a chest)
     if let Some((what, owner)) = spec.split_once('^') {
         let owner: u16 = owner.parse().map_err(|_| format!("bad container in '{spec}'"))?;
@@ -197,6 +222,17 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
             .find(|it| !it.gone && it.shape == shape && it.frame == frame && it.parent == owner)
             .map(|it| it.id)
             .ok_or(format!("no {what} in {owner}"));
+    }
+    // <shape>/<frame>+  the one of several such carried things that came
+    // last into his pack (two scrolls of Mythran's that look the same)
+    if let Some(what) = spec.strip_suffix('+') {
+        let (shape, frame) = what.split_once('/').ok_or(format!("'{spec}' expects <shape>/<frame>+"))?;
+        let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
+        let frame: u32 = frame.parse().map_err(|_| format!("bad frame in '{spec}'"))?;
+        return game.map().items.iter()
+            .rfind(|it| !it.gone && it.shape == shape && it.frame == frame && game.root_container(it.id) == crate::game::AVATAR)
+            .map(|it| it.id)
+            .ok_or(format!("the Avatar carries no {what}"));
     }
     if let Some((shape, frame)) = spec.split_once('/') {
         let shape: u32 = shape.parse().map_err(|_| format!("bad shape in '{spec}'"))?;
@@ -222,6 +258,25 @@ fn thing(game: &Game, spec: &str) -> Result<u16, String> {
 /// finds the steps there. Returns the ticks spent.
 fn follow(game: &mut Game, ahead: usize) -> Result<u32, String> {
     game.tick_guide();
+    // near another teleporter than the one of this leg (the one under the
+    // path behind the monastery of Argentrock): only to the next mark, a
+    // click further ahead cuts the corner into its range
+    let ahead = {
+        let here = game.cur_map;
+        let target = match game.guide.leg {
+            Some(crate::guide::Leg::Teleporter(i)) => game.guide_links().get(i).map(|l| (l.x, l.y, l.z)),
+            _ => None,
+        };
+        let others: Vec<(i32, i32, i32, i32, i32)> = game.guide_links().iter()
+            .filter(|l| l.map == here && Some((l.x, l.y, l.z)) != target)
+            .map(|l| (l.x, l.y, l.z, l.xr, l.yr))
+            .collect();
+        let g = &game.guide;
+        let close = g.route.iter().skip(g.progress).take(ahead + 1).any(|&(x, y, z)| {
+            others.iter().any(|&(lx, ly, lz, xr, yr)| (x - lx).abs() <= xr + 96 && (y - ly).abs() <= yr + 96 && (z - lz).abs() <= 64)
+        });
+        if close { ahead.min(3) } else { ahead }
+    };
     let g = &game.guide;
     let Some(&(x, y, _)) = g.route.get((g.progress + ahead).min(g.route.len().saturating_sub(1))) else {
         // no way yet (a new leg after a teleporter): the search runs in a
@@ -278,12 +333,19 @@ fn follow(game: &mut Game, ahead: usize) -> Result<u32, String> {
             .min_by_key(|it| (it.x - a.x).abs() + (it.y - a.y).abs());
         let Some(door) = door else {
             // the next point too close for a click to move him (a
-            // teleporter just ahead): a few steps with the direction keys
-            let g = &game.guide;
-            let next = g.route.get((g.progress + 1).min(g.route.len().saturating_sub(1))).copied();
+            // teleporter just ahead): a few steps with the direction keys,
+            // towards the teleporter itself (the last points of the way may
+            // run along a wall: towards the next one he walked into the rock
+            // at the cave behind Tenebrae), else to the end of the way
+            let (leg, last) = (game.guide.leg, game.guide.route.last().map(|&(x, y, _)| (x, y)));
+            let next = match leg {
+                Some(crate::guide::Leg::Teleporter(i)) => game.guide_links().get(i).map(|l| (l.x, l.y)),
+                _ => None,
+            }
+            .or(last);
             for _ in 0..12 {
                 let a = game.avatar();
-                let input = next.map(|(x, y, _)| crate::actor::MoveInput { dir: crate::intrinsics::world_dir(x - a.x, y - a.y) as u8, run: false });
+                let input = next.map(|(x, y)| crate::actor::MoveInput { dir: crate::intrinsics::world_dir(x - a.x, y - a.y) as u8, run: false });
                 game.step(input);
                 game.tick_guide();
             }
@@ -318,7 +380,7 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             return r;
         }
         "reach" => {
-            // reach:<person|place|x,y[,map]>[/<ticks>]  follow the guide there
+            // reach:<person|place|x,y[,map[,z]]>[/<ticks>]  follow the guide there
             let (goal, ticks) = budget(arg, WALK_TICKS)?;
             wait_for(game, "free", STEP_TICKS, cmd)?;
             game.options.guide = true;
@@ -352,10 +414,18 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                     continue;
                 }
                 let before = game.avatar();
+                let hp = game.state(crate::game::AVATAR).hp;
                 spent += follow(game, 6)?;
                 let a = game.avatar();
                 let waiting = game.guide.route.is_empty();
                 stuck = if (a.x, a.y, a.z) == (before.x, before.y, before.z) && !waiting { stuck + 1 } else { 0 };
+                // hit while he gets no further (in a doorway, a skeleton from
+                // behind): he defends himself, then goes on
+                if stuck > 0 && game.state(crate::game::AVATAR).hp < hp && enemies(game) > 0 {
+                    spent += fight_off(game, STEP_TICKS, cmd)?;
+                    stuck = 0;
+                    continue;
+                }
                 if stuck >= 16 {
                     return Err(format!("{cmd}: stuck on the way, {}", situation(game)));
                 }
@@ -488,8 +558,20 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 [x, y, z] => (x, y, Some(z)),
                 _ => return Err(format!("'{cmd}' expects x,y[,z]")),
             };
-            // (attacked on the way: he fights, then walks on)
+            // (attacked on the way: he fights, then walks on; someone in the
+            // way of a click on a small spot: a moment later once more)
             let map = game.cur_map;
+            let near = if z.is_some() { 24 } else { 96 };
+            for attempt in 0..3 {
+            if attempt > 0 {
+                let a = game.avatar();
+                if game.cur_map != map || ((a.x - x).abs() <= near && (a.y - y).abs() <= near) {
+                    break;
+                }
+                for n in 0..60 {
+                    tick(game, n);
+                }
+            }
             for _ in 0..4 {
                 wait_for(game, "free", STEP_TICKS, cmd)?;
                 game.start_walk(x, y);
@@ -512,6 +594,7 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 game.cancel_approach();
                 fight_off(game, STEP_TICKS, cmd)?;
             }
+            }
             let a = game.avatar();
             // through a teleporter on the way: that is where the click led
             if game.cur_map != map {
@@ -520,7 +603,6 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
                 return Ok(Flow::Done);
             }
             // (a click on the ground: "there" begins some way before the spot)
-            let near = if z.is_some() { 24 } else { 96 };
             if (a.x - x).abs() > near || (a.y - y).abs() > near || game.state(crate::game::AVATAR).dead {
                 return Err(format!("{cmd}: not there, {}", situation(game)));
             }
@@ -616,12 +698,95 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             let it = game.map().get(id).copied();
             println!("{cmd}: at {:?}", it.map(|i| (i.x, i.y, i.z)));
         }
+        "putat" => {
+            // putat:<thing>:<x>,<y>,<z>[,<slack>]  as dropat, but aimed at a place
+            // in the world (a point of a pentacle): dragged to where it shows on
+            // screen, again until it lies within slack (default 8) of it
+            let (t, at) = arg.rsplit_once(':').ok_or(format!("'{cmd}' expects thing:x,y,z"))?;
+            let id = thing(game, t)?;
+            let v: Vec<i32> = at.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| format!("bad number in '{cmd}'"))).collect::<Result<_, _>>()?;
+            let (x, y, z, slack) = match v[..] {
+                [x, y, z] => (x, y, z, 8),
+                [x, y, z, s] => (x, y, z, s),
+                _ => return Err(format!("'{cmd}' expects thing:x,y,z[,slack]")),
+            };
+            // (where a thing lands is not quite where the pointer is: as a
+            // player does, it is moved again by what it was off)
+            let (mut ax, mut ay) = (x, y);
+            for _ in 0..6 {
+                game.draw(surf, opts, false);
+                let (mut sx, mut sy) = game.to_screen(ax, ay, z);
+                // someone standing in front of the place (he himself): the
+                // pointer a little beside him, where the place still shows
+                let person = |g: &mut Game, x: i32, y: i32| g.pick(x, y).is_some_and(|p| g.map().get(p).is_some_and(|it| it.is_actor()));
+                if person(game, sx, sy) {
+                    if let Some(&(dx, dy)) = [(6, 0), (-6, 0), (0, 6), (0, -6), (10, 4), (-10, 4), (10, -4), (-10, -4)].iter().find(|&&(dx, dy)| !person(game, sx + dx, sy + dy)) {
+                        sx += dx;
+                        sy += dy;
+                    }
+                }
+                // (one of a pile or a stack: asked how many, the player says one)
+                let before = game.map().get(id).copied();
+                if !game.begin_drag(id, sx, sy) {
+                    return Err(format!("{cmd}: could not, {}", situation(game)));
+                }
+                // (only a pile of things of their own: the quality of a focus
+                // is its charges, not how many there are)
+                if game.pile_of(id).len() > 1 {
+                    game.ui.drag = None;
+                    game.drop_part(id, 1, sx, sy);
+                } else {
+                    game.drop_drag(sx, sy);
+                    game.ui.drag = None;
+                }
+                let Some(it) = game.map().get(id).copied() else { break };
+                if before.is_some_and(|b| (b.x, b.y, b.z, b.parent) == (it.x, it.y, it.z, it.parent)) {
+                    return Err(format!("{cmd}: could not, {}", situation(game)));
+                }
+                let (dx, dy) = (x - it.x, y - it.y);
+                if dx.abs() <= slack && dy.abs() <= slack {
+                    break;
+                }
+                ax += dx;
+                ay += dy;
+            }
+            let it = game.map().get(id).copied();
+            if it.is_none_or(|i| (i.x - x).abs() > slack || (i.y - y).abs() > slack) {
+                return Err(format!("{cmd}: it lies at {:?}, {}", it.map(|i| (i.x, i.y, i.z)), situation(game)));
+            }
+            println!("{cmd}: at {:?}", it.map(|i| (i.x, i.y, i.z)));
+        }
+        "carries" => {
+            // carries:<shape>/<frame>  how many such things the Avatar carries
+            let (shape, frame) = arg.split_once('/').ok_or(format!("'{cmd}' expects <shape>/<frame>"))?;
+            let shape: u32 = shape.trim().parse().map_err(|_| format!("bad shape in '{cmd}'"))?;
+            let frame: u32 = frame.trim().parse().map_err(|_| format!("bad frame in '{cmd}'"))?;
+            let n = game.map().items.iter().filter(|it| !it.gone && it.shape == shape && it.frame == frame && game.root_container(it.id) == crate::game::AVATAR).count();
+            println!("{cmd}: {n}");
+        }
+        "light" => {
+            // light:<thing>  uses a candle if it is not burning yet
+            let id = thing(game, arg)?;
+            let frame = game.map().get(id).map_or(0, |it| it.frame);
+            if frame % 4 == 0 {
+                super::run_commands(game, surf, opts, &format!("operate:{id}"))?;
+            }
+            let after = game.map().get(id).map_or(0, |it| it.frame);
+            println!("{cmd}: frame {frame} -> {after}");
+        }
         "pickup" => {
             // pickup:<thing>  the right click that puts a thing into the backpack
             let id = thing(game, arg)?;
             wait_for(game, "free", STEP_TICKS, cmd)?;
-            // out of reach on the ground: he walks up to it first
-            if let Some(it) = game.map().get(id).copied().filter(|it| it.in_world() && !game.can_drag(id)) {
+            // out of reach on the ground: he walks up to it first (someone
+            // in the way: a player waits a moment and tries again)
+            for attempt in 0..3 {
+                let Some(it) = game.map().get(id).copied().filter(|it| it.in_world() && !game.can_drag(id)) else { break };
+                if attempt > 0 {
+                    for n in 0..90 {
+                        tick(game, n);
+                    }
+                }
                 game.start_walk(it.x, it.y);
                 // (on its level: not down over an edge to below it)
                 game.orders.walk_level = Some(it.z);
@@ -750,6 +915,20 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _
             let val: u32 = val.trim().parse().map_err(|_| format!("bad value in '{cmd}'"))?;
             println!("BYPASS flag {key} {} -> {val}: {why}", game.flag(key));
             game.set_flag(key, val)?;
+        }
+        "train" => {
+            // train:<str>,<dex>,<int> <why>  NOT a player's move: raises the
+            // Avatar's attributes to what a player would have by then from
+            // fighting (the playthrough fights little) and heals him fully
+            let (set, why) = arg.split_once(' ').unwrap_or((arg, ""));
+            let v: Vec<i32> = set.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| format!("bad number in '{cmd}'"))).collect::<Result<_, _>>()?;
+            let [s, d, i] = v[..] else { return Err(format!("'{cmd}' expects str,dex,int")) };
+            let st = game.state_mut(crate::game::AVATAR);
+            println!("BYPASS attributes str {} dex {} int {} -> {s} {d} {i}: {why}", st.strength, st.dex, st.intelligence);
+            st.strength = st.strength.max(s);
+            st.dex = st.dex.max(d);
+            st.intelligence = st.intelligence.max(i);
+            st.hp = 2 * st.strength;
         }
         "climb" => {
             // climb:<x>,<y>,<z>  a click on a higher spot: he walks there and pulls himself up the ledges on the way

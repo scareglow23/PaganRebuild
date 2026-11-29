@@ -1,0 +1,43 @@
+# Chapter 15: Xavier's missing focus. Xavier tells of the theft, Torwin
+# is met, Stellos and Xavier speak of him; Cyrrus under Hear Truth (the
+# focus of the chain) gives him away: he is at Windy Point. There he tells
+# of his father Toran and leaps; his focus and ring stay behind. The focus
+# back to Xavier, Stellos names the final test.
+do: reach:Xavier;talk:Xavier;say:Hello, Brother Xavier.;say:I have passed the Third Test.;sayall;until:free/3000
+do: reach:Cyrrus;talk:Cyrrus;sayall;until:free/3000
+do: reach:Torwin;talk:Torwin;sayall;until:free/3000;flag:torwinMet
+expect: flag torwinMet: 1
+# (asking everything does not do here: the new answers come after the farewell)
+do: reach:Stellos;talk:Stellos;say:I have met Torwin.;say:What research is Torwin doing?;say:One of your finest?
+do: say:I have spoken with Brother Xavier.;say:I spoke with Holy Cyrrus.;say:bye;until:free/3000
+do: reach:Xavier;talk:Xavier;say:Hello, Brother Xavier.;say:I have met Torwin.;say:Strange young man?;say:Best student?
+do: say:Resurrection spell?;say:What proper conditions?;say:bye;until:free/3000
+do: flag:spokeAboutTorwinS;flag:spokeAboutTorwinX
+expect: flag spokeAboutTorwinS: 1
+expect: flag spokeAboutTorwinX: 1
+do: reach:Cyrrus;operate:396/14;t200;flag:hearTruthActive
+expect: flag hearTruthActive: 1
+do: talk:Cyrrus;say:Have you seen Torwin?;say:Why are you covering up for him?;say:Where is he?;say:bye;until:free/3000
+do: flag:torwinGottaJump
+expect: flag torwinGottaJump: 1
+# Windy Point: up the plateau as for the Test of Centeredness
+# (up to the foot of the ledge: from a step farther back he shakes his head)
+do: reach:14664,18552,37;walk:14664,18552,72;walk:14655,18575,72;hop:14655,18640,112
+# (Torwin may stand on the narrow path, the guide then finds no way past him: up to him)
+do: walk:13700,18927,112;talk:Torwin;sayall;until:free/5000;t300;flag:torwinJumped;flag:solvedMystery
+expect: flag torwinJumped: 1
+expect: flag solvedMystery: 1
+do: pickup:396~1;pickup:832/0*
+do: carries:396/9
+expect: carries:396/9: 2
+expect: pickup:832/0*: in the backpack
+do: reach:Xavier;talk:Xavier;say:Hello, Brother Xavier.;say:I have found your Focus of healing!;until:free/3000;flag:fociReturned
+expect: flag fociReturned: 1
+# Xavier takes a focus of the pointing hand back (his script takes the
+# first one in the backpack: one is left, as before the theft)
+do: carries:396/9
+expect: carries:396/9: 1
+do: reach:Stellos;talk:Stellos;say:Poor Torwin.;say:Adept?;say:Final test?;say:How do I take this test?;say:bye;until:free/3000
+do: flag:permissionToAirWalk
+expect: flag permissionToAirWalk: 1
+reject: actor 1: hp 0

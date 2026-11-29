@@ -1,6 +1,11 @@
 # Chapter 8: back to Vividos, the Key of the Scion, Lothian's burial, the
 # pilgrimage to the birthplace of Moriens.
 do: bypass:7839,24831,56,6 back from Lithos to the cemetery (in the game through the field with the stone symbol)
+# blackmoor from the mausoleum (upstairs, where the way from Lithos comes out;
+# Vividos may be outside, and from there no way leads up), for Open Ground
+# at Alexis's grave by Carthax Lake (the playthrough finds none on the way there)
+do: pickup:395%7839,25343
+expect: pickup:395%7839,25343: in the backpack
 do: reach:Vividos;talk:Vividos;say:I have met the Mountain King.;sayall
 expect: Vividos gave me the Key of the Scion
 # Lothian's body lies outside behind the mausoleum once Lithos has been
