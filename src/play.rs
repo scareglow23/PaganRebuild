@@ -289,7 +289,7 @@ impl Play {
             pacer,
             paced_map: None,
             // (PAGAN_FPS=1: shown from the start)
-            fps: crate::debug::env().fps.then(Fps::new),
+            fps: crate::debug::env().fps.then(|| Fps::new(false)),
             key_map: Default::default(),
             pad_repeat: None,
             pad_world: false,
@@ -1553,10 +1553,12 @@ impl Play {
         if self.window.is_key_pressed(Key::F12, KeyRepeat::No) {
             self.save_shot();
         }
+        // F2: pictures per second; Shift+F2: with the parts of a picture
         if self.window.is_key_pressed(Key::F2, KeyRepeat::No) {
-            self.fps = match self.fps {
-                Some(_) => None,
-                None => Some(Fps::new()),
+            let detail = self.window.is_key_down(Key::LeftShift) || self.window.is_key_down(Key::RightShift);
+            self.fps = match &self.fps {
+                Some(f) if f.detail() == detail => None,
+                _ => Some(Fps::new(detail)),
             };
         }
         let t_present = Instant::now();

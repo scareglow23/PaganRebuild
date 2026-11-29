@@ -110,16 +110,22 @@ pub struct Fps {
     doubled: u32,
     since: Instant,
     text: [String; 2],
+    /// Shift+F2: the second line with the parts as well.
+    detail: bool,
 }
 
 impl Fps {
-    pub fn new() -> Fps {
-        Fps { count: 0, sums: [Duration::ZERO; 8], doubled: 0, since: Instant::now(), text: [String::from("..."), String::new()] }
+    pub fn new(detail: bool) -> Fps {
+        Fps { count: 0, sums: [Duration::ZERO; 8], doubled: 0, since: Instant::now(), text: [String::from("..."), String::new()], detail }
+    }
+
+    pub fn detail(&self) -> bool {
+        self.detail
     }
 
     /// What is shown in the corner, line by line.
-    pub fn text(&self) -> &[String; 2] {
-        &self.text
+    pub fn text(&self) -> &[String] {
+        &self.text[..if self.detail { 2 } else { 1 }]
     }
 
     /// One more picture: its times, the hand-over's parts and for how many
