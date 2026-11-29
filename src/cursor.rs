@@ -138,9 +138,7 @@ impl Game {
         let (ox, oy) = self.pointer_origin();
         let dx = at.0 as f32 - ox;
         let dy = oy - at.1 as f32; // up is positive
-        // clockwise from up, in eighths
-        let angle = dx.atan2(2.0 * dy).to_degrees().rem_euclid(360.0);
-        let dir = ((angle + 22.5) / 45.0) as usize % 8;
+        let dir = self.pointer_way((at.0 as f32, at.1 as f32)) as usize;
         let scale = h / 200.0;
         let (x_short, x_med) = (30.0 * scale, 100.0 * scale);
         let (y_short, y_med) = (30.0 * 200.0 / 320.0 * scale, 100.0 * 200.0 / 320.0 * scale);
@@ -158,6 +156,31 @@ impl Game {
     /// below where the Avatar stands (see `pointer_direction`). Walking
     /// towards the pointer goes from here too, so that he goes the way
     /// the arrow points (as in the original, where both are one).
+    /// The way from the Avatar to the pointer at `at` on the screen, in
+    /// eighths (0 up, clockwise), as its arrow shows it and as walking
+    /// towards it goes. Close to the border of two eighths the way shown
+    /// before stays (a little past the border), so that the arrow does not
+    /// flicker back and forth when the Avatar or the pointer moves by a
+    /// pixel.
+    pub fn pointer_way(&self, at: (f32, f32)) -> u8 {
+        /// How far (degrees) past the border the way shown before stays.
+        const KEEP: f32 = 6.0;
+        let (ox, oy) = self.pointer_origin();
+        let (dx, dy) = (at.0 - ox, oy - at.1); // up is positive
+        // clockwise from up; up and down count double (the view is flattened)
+        let angle = dx.atan2(2.0 * dy).to_degrees().rem_euclid(360.0);
+        let dir = (((angle + 22.5) / 45.0) as usize % 8) as u8;
+        let dir = match self.ui.pointer_dir.get() {
+            Some(last) if last != dir => {
+                let off = ((angle - last as f32 * 45.0).rem_euclid(360.0) + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() < 22.5 + KEEP { last } else { dir }
+            }
+            _ => dir,
+        };
+        self.ui.pointer_dir.set(Some(dir));
+        dir
+    }
+
     pub fn pointer_origin(&self) -> (f32, f32) {
         let av = self.avatar();
         let h = self.view.size.1.max(1) as f32;

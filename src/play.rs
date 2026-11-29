@@ -34,13 +34,19 @@ fn screen_dir(sx: f32, sy: f32) -> u8 {
     ((octant + 7).rem_euclid(8)) as u8
 }
 
+/// The world direction of a way on screen in eighths (0 up, clockwise),
+/// as `screen_dir` gives it.
+fn way_dir(way: u8) -> u8 {
+    (way + 7) % 8
+}
+
 /// `run`: with the modern controls, whether running is switched on (the
 /// classic ones run while shift is held, or when the pointer is far away).
 /// `road_keys`: the keys are turned by an eighth, so that one key alone
 /// walks along the roads (up = to the upper right, right = to the lower
 /// right and so on; two keys together walk straight across the view).
-/// `origin`: where the pointer's direction is seen from (`Game::pointer_origin`).
-fn read_input(window: &Window, surf: &Surface, origin: (f32, f32), run: Option<bool>, road_keys: bool) -> Option<MoveInput> {
+/// `game`: where the pointer's arrow points (`Game::pointer_way`).
+fn read_input(window: &Window, surf: &Surface, game: &Game, run: Option<bool>, road_keys: bool) -> Option<MoveInput> {
     let right_walks = run.is_none();
     let down = |keys: &[Key]| keys.iter().any(|&k| window.is_key_down(k));
     let mut sx = 0.0;
@@ -63,13 +69,14 @@ fn read_input(window: &Window, surf: &Surface, origin: (f32, f32), run: Option<b
     if right_walks && window.get_mouse_down(MouseButton::Right) {
         let (mx, my) = mouse_pos(window, MouseMode::Clamp)?;
         // seen from where the pointer's arrow is (a little below the Avatar)
+        let origin = game.pointer_origin();
         let (dx, dy) = (mx - origin.0, my - origin.1);
         if dx.abs() + dy.abs() < 8.0 {
             return None;
         }
         // the view is squashed 2:1 vertically; far away pointer = run
         let far = (dx * dx + 4.0 * dy * dy).sqrt() > surf.height as f32 * 0.45;
-        return Some(MoveInput { dir: screen_dir(dx, 2.0 * dy), run: far });
+        return Some(MoveInput { dir: way_dir(game.pointer_way((mx, my))), run: far });
     }
     None
 }
@@ -117,9 +124,8 @@ pub fn follow_input(game: &Game, (mx, my): (i32, i32), view_h: i32) -> Option<Mo
     }
     let far = dist > view_h as f32 * 0.35;
     // the way: as the pointer's arrow shows it
-    let (ox, oy) = game.pointer_origin();
-    let (dx, dy) = (mx as f32 - ox, my as f32 - oy);
-    Some(MoveInput { dir: game.unturn_dir(screen_dir(dx, 2.0 * dy)), run: far || game.orders.run_toggle })
+    let dir = way_dir(game.pointer_way((mx as f32, my as f32)));
+    Some(MoveInput { dir: game.unturn_dir(dir), run: far || game.orders.run_toggle })
 }
 
 /// The game runs at 30 ticks per second.
@@ -874,7 +880,7 @@ impl Play {
         let right_on_gump = self.right_on_gump;
         // the arrows turn the pages of the journal and the spell book
         let browsing = game.reader_browses();
-        let input = read_input(window, &self.surf, game.pointer_origin(), modern.then_some(game.orders.run_toggle), game.options.road_keys)
+        let input = read_input(window, &self.surf, game, modern.then_some(game.orders.run_toggle), game.options.road_keys)
             .filter(|_| !right_on_gump || !window.get_mouse_down(MouseButton::Right))
             .or_else(|| stick_input(window, modern.then_some(game.orders.run_toggle)))
             // answers are picked with the arrows: the Avatar stays
