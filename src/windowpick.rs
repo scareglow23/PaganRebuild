@@ -110,6 +110,15 @@ impl Game {
         }
     }
 
+    /// The backpack opened again: thing `id`, picked there last, is picked
+    /// again (the pick in the world gives way, as with a press).
+    pub fn reopen_pick(&mut self, id: u16) {
+        if self.window_things().contains(&id) {
+            self.ui.picked = None;
+            self.set_window_pick(id);
+        }
+    }
+
     /// The first press: the first thing (`step` 1) of the leftmost window
     /// with something in it, or the last (-1) of the rightmost one; in the
     /// backpack's slots on the page shown.

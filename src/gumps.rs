@@ -81,6 +81,12 @@ impl Game {
         }
         if self.grid_window(owner) {
             self.join_all_stacks(owner);
+            // (option "cycle through things") the thing picked there last
+            // is picked again, if it is still in it
+            let mark = self.ui.window_marks.get(&owner).copied();
+            if let Some(id) = mark.filter(|&id| self.options.pick_things && self.map().get(id).is_some_and(|it| !it.gone && it.parent == owner)) {
+                self.reopen_pick(id);
+            }
         }
     }
 
