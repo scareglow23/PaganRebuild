@@ -291,7 +291,7 @@ impl TurnView {
         // reaches far beyond its box.)
         let furniture = info.land && zd <= 24 && hit >= MIN_COVER * opaque;
         let model = if info.occl || zd == 0 || (info.land && zd <= 8) || furniture || boxy {
-            grid.cubes(xd, yd)
+            grid.cubes(xd, yd, info.land)
         } else {
             upright_model(f, flipped, xd, yd)
         };
@@ -617,9 +617,14 @@ impl Grid {
         self.cells[self.index(mx, my, kz)]
     }
 
+    /// The highest cube of a column.
+    fn top(&self, kx: i32, ky: i32) -> Option<i32> {
+        (0..self.nz).rev().find(|&kz| self.filled(kx, ky, kz))
+    }
+
     /// The model made of the cubes; only the cubes on the outside can
-    /// ever be seen.
-    fn cubes(&self, xd: i32, yd: i32) -> Model {
+    /// ever be seen. `land`: a block one walks on.
+    fn cubes(&self, xd: i32, yd: i32, land: bool) -> Model {
         let mut cubes = Vec::new();
         for kz in 0..self.nz {
             for ky in 0..self.ny {
@@ -632,6 +637,21 @@ impl Grid {
                         continue;
                     }
                     let colour = if self.seen(kx, ky, kz) { colour } else { self.mirrored(kx, ky, kz).unwrap_or(colour) };
+                    // the edges of a floor block's top: the pictures have a
+                    // light border there, which the next block hid in the
+                    // original (and the front edges' middles fall on the
+                    // line where the top turns into the sides); turned, they
+                    // made a grid of light lines: the top's colour from
+                    // further inside instead (not on small things: a table
+                    // keeps its rim)
+                    let colour = match self.top(kx, ky) {
+                        Some(t) if t == kz && land && kz > 0 && xd >= 64 && yd >= 64 && (kx <= 1 || ky <= 1 || kx >= self.nx - 2 || ky >= self.ny - 2) => {
+                            let inward = |k: i32, n: i32| if k <= 1 { 2.min(n - 1) } else if k >= n - 2 { (n - 3).max(0) } else { k };
+                            let (ix, iy) = (inward(kx, self.nx), inward(ky, self.ny));
+                            self.top(ix, iy).filter(|&it| it == kz).and_then(|_| self.cells[self.index(ix, iy, kz)]).unwrap_or(colour)
+                        }
+                        _ => colour,
+                    };
                     cubes.push(Cube { dx: (kx * XY - xd) as i16, dy: (ky * XY - yd) as i16, dz: (kz * Z) as i16, colour });
                 }
             }
