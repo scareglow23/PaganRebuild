@@ -1248,6 +1248,7 @@ impl Game {
                 hide: opts.hide,
                 person_frame: &lookup,
                 overlay: overlay.and_then(|(shape, frame, dx, dy)| Some((av_index?, shape, frame, dx, dy))),
+                see_through: av_index,
             };
             turn.render(surf, &xf, &scene, shapes)
         };
