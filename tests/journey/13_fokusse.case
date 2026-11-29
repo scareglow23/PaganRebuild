@@ -13,6 +13,9 @@ do: reach:14751,5343,37;pickup:31100
 # (the guide finds no way through the narrow pass east, a click there does)
 do: reach:15895,5191,37;walk:16500,5216
 do: reach:16959,4895,37;pickup:31094;reach:17087,5695,37;pickup:31108
+# two of the mine's creatures may come here (when, depends on the time taken
+# before): fought off first
+do: fightoff;rest:28
 do: reach:17311,5471,37;pickup:31105;reach:17855,5663,37;pickup:31109
 # Korick makes a focus from each piece
 do: bypass:12200,16520,48,39 to Korick in Tenebrae (the recall item knows the Plateau and the Upper Catacombs, from neither does the guide find the way to Tenebrae)

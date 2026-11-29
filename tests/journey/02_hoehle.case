@@ -14,7 +14,7 @@ expect: climb:30064,24330,112: at
 # there opens the gate
 do: bypass:25300,25550,112 the way from the small plateau to the room with the levers
 do: operate:29036;operate:29036;operate:29035;operate:29034;operate:29034;operate:29015;operate:29014
-do: walk:26100,25702;dash:27700,25718;walk:27900,25740
+do: walk:26100,25702;dash:27100,25718;fightoff;walk:27900,25740
 do: operate:29047;fightoff;rest:28
 do: walk:28500,26900;walk:28500,27300;walk:28700,27800
 do: bypass:3071,1791,48 the way down from the gate to the teleporter, and on the plateau past the red mushrooms

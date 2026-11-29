@@ -2,6 +2,9 @@
 # door of the Birthplace of Moriens (Key of the Scion), the Zealan tomb
 # (map 54): the key from the chest by the five levers, the double door
 # north, the Skull of Quakes from the trapped chest.
+# on the way through the cemetery a fight may come (when, depends on the time
+# the chapters before took): as strong as a player who has fought so far
+do: train:30,25,20 what fighting would have given a player so far;rest:28
 do: reach:Upper catacombs
 do: bypass:10340,2879,48 the way through the Upper Catacombs to the door of the Birthplace of Moriens (levels on top of each other)
 do: useon:232/3,23812;operate:23812;t60;walk:10150,2830;t200
