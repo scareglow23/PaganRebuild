@@ -105,14 +105,19 @@ impl Game {
     }
 
     /// A click on an item: use it, walking up to it first if it is too
-    /// far away.
+    /// far away (to a thing that can only be carried he only walks).
     pub fn use_or_approach(&mut self, id: u16) {
         self.cancel_approach();
-        if self.at_hand(id) || !self.usable(id) {
+        let usable = self.usable(id);
+        // a thing that can only be carried, lying too far away: he walks
+        // up to it and leaves it there (the right button takes things)
+        let carry_only = !usable && self.map().get(id).is_some_and(|it| it.in_world()) && self.portable(id);
+        if self.at_hand(id) || !(usable || carry_only) {
             self.interact(id, true);
         } else if self.player_in_control() {
             self.add_native(Kind::Pathfind(Pathfind::new(AVATAR, id, (0, 0))), AVATAR, PROC_WALK);
-            self.orders.approaching = Some(id);
+            // 0: nothing to use on arrival
+            self.orders.approaching = Some(if usable { id } else { 0 });
         }
     }
 
