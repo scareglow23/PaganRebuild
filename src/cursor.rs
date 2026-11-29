@@ -134,11 +134,10 @@ impl Game {
     /// of the original's 200 high screen; here measured by the view's
     /// height, so that a wide view does not stretch them.
     fn pointer_direction(&self, at: (i32, i32)) -> (usize, usize) {
-        let av = self.avatar();
         let h = self.view.size.1.max(1) as f32;
-        let (ax, ay) = self.to_screen(av.x, av.y, av.z);
-        let dx = (at.0 - ax) as f32;
-        let dy = (ay as f32 + h * 14.0 / 200.0) - at.1 as f32; // up is positive
+        let (ox, oy) = self.pointer_origin();
+        let dx = at.0 as f32 - ox;
+        let dy = oy - at.1 as f32; // up is positive
         // clockwise from up, in eighths
         let angle = dx.atan2(2.0 * dy).to_degrees().rem_euclid(360.0);
         let dir = ((angle + 22.5) / 45.0) as usize % 8;
@@ -153,5 +152,16 @@ impl Game {
             0
         };
         (dir, length)
+    }
+
+    /// The point on screen the pointer's direction is seen from: a little
+    /// below where the Avatar stands (see `pointer_direction`). Walking
+    /// towards the pointer goes from here too, so that he goes the way
+    /// the arrow points (as in the original, where both are one).
+    pub fn pointer_origin(&self) -> (f32, f32) {
+        let av = self.avatar();
+        let h = self.view.size.1.max(1) as f32;
+        let (ax, ay) = self.to_screen(av.x, av.y, av.z);
+        (ax as f32, ay as f32 + h * 14.0 / 200.0)
     }
 }
