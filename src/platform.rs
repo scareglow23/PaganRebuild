@@ -508,6 +508,20 @@ fn desktop_refresh() -> bool {
     false
 }
 
+/// Running under Wine (Proton on the Steam Deck)? There the wait for the
+/// desktop is an imitation that does no good: with each picture shown
+/// twice it cost a third refresh (30 pictures a second instead of 45).
+#[cfg(windows)]
+fn under_wine() -> bool {
+    // SAFETY: ntdll is always loaded; only the presence of the function is asked
+    unsafe { libloading::Library::new("ntdll.dll").is_ok_and(|lib| lib.get::<unsafe extern "C" fn() -> *const i8>(b"wine_get_version\0").is_ok()) }
+}
+
+#[cfg(not(windows))]
+fn under_wine() -> bool {
+    false
+}
+
 /// The game's window.
 pub struct Window {
     events: EventLoop<()>,
@@ -561,7 +575,7 @@ impl Window {
             input: Input::default(),
             key_map: Default::default(),
         };
-        let desktop_pace = cfg!(windows) && !crate::debug::env().no_dwm;
+        let desktop_pace = cfg!(windows) && !crate::debug::env().no_dwm && !under_wine();
         let mut win = Window { events, app, logical: (w, h), pressed: Vec::new(), typed: String::new(), wheel: None, desktop_pace, hand_over: [Duration::ZERO; 4], fill: false,
             pads: gilrs::Gilrs::new().ok(), pad_events: Vec::new(), pad_next: Vec::new(), stick: (0.0, 0.0), right_stick: (0.0, 0.0), pad_held: Default::default(), virtual_down: Default::default(), virtual_buttons: [false; 2] };
         // the window is made when the event loop starts
