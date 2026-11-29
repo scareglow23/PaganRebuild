@@ -914,6 +914,11 @@ impl Band<'_> {
                     }
                     if !trans {
                         self.plot(xx, yy, d, colour, id);
+                    } else if self.xform[colour as usize].3 == 0 {
+                        // a colour of a translucent thing that is not mixed
+                        // (the wooden screens in the mausoleum): solid, as
+                        // in the original
+                        self.plot(xx, yy, d, self.colours[colour as usize], id);
                     } else if (xx + yy) & 1 == 0 {
                         // the original's glow is dithered: every other pixel
                         self.mix(xx, yy, d, colour, id);
