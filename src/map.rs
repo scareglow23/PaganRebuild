@@ -299,6 +299,11 @@ impl WorldBox {
 /// shape data they are ground one can stand on, their scripts burn.
 const LAVA: [u32; 2] = [409, 479];
 
+/// The widest gap between two things that carry, under the middle of a
+/// box, that still carries it (see `PositionScan::finish`).
+const MAX_JOINT: i32 = 32;
+const NO_JOINT: [i32; 4] = [i32::MIN, i32::MAX, i32::MIN, i32::MAX];
+
 #[derive(Default)]
 pub struct PositionInfo {
     /// Not inside anything solid.
@@ -337,6 +342,10 @@ struct PositionScan<'a> {
     blocker: Option<u16>,
     support: Option<u16>,
     support_z: i32,
+    /// Of the things carrying at `support_z`: the nearest end before the
+    /// middle and the nearest start after it, across and down (a bridge
+    /// with a joint under the middle, see `finish`).
+    joint: [i32; 4],
     land_z: i32,
     land_shape: Option<u32>,
     floor_z: Option<i32>,
@@ -360,6 +369,7 @@ impl<'a> PositionScan<'a> {
             blocker: None,
             support: None,
             support_z: i32::MIN,
+            joint: NO_JOINT,
             land_z: i32::MIN,
             land_shape: None,
             floor_z: None,
@@ -398,6 +408,20 @@ impl<'a> PositionScan<'a> {
             if si.solid && top > self.support_z && top <= target.z {
                 self.support_z = top;
                 self.support = Some(it.id);
+                self.joint = NO_JOINT;
+            }
+            if si.solid && top == self.support_z {
+                let (midx, midy) = self.mid;
+                if ib.x < midx {
+                    self.joint[0] = self.joint[0].max(ib.x);
+                } else if ib.x - ib.xd >= midx {
+                    self.joint[1] = self.joint[1].min(ib.x - ib.xd);
+                }
+                if ib.y < midy {
+                    self.joint[2] = self.joint[2].max(ib.y);
+                } else if ib.y - ib.yd >= midy {
+                    self.joint[3] = self.joint[3].min(ib.y - ib.yd);
+                }
             }
             if si.roof && ib.z >= target.z + target.zd && self.roof_z.is_none_or(|r| ib.z < r) {
                 self.roof_z = Some(ib.z);
@@ -426,7 +450,15 @@ impl<'a> PositionScan<'a> {
 
     fn finish(self) -> PositionInfo {
         let target = self.target;
-        let supported = (self.support_z == target.z && self.land_z.saturating_add(8) >= target.z) || target.z <= 0;
+        // Partial support counts if there is ground close below the middle,
+        // or if the middle is over a narrow joint between two things that
+        // carry at this height, one on either side (the stone bridge over
+        // the lava on map 44 is made of pieces with a gap of 32 between
+        // them: the Avatar was thrown over it with the keys, and the way
+        // by click did not lead across)
+        let joint = |lo: i32, hi: i32| lo != i32::MIN && hi != i32::MAX && hi - lo <= MAX_JOINT;
+        let bridged = joint(self.joint[0], self.joint[1]) || joint(self.joint[2], self.joint[3]);
+        let supported = (self.support_z == target.z && (self.land_z.saturating_add(8) >= target.z || bridged)) || target.z <= 0;
         PositionInfo {
             valid: !self.blocked,
             blocker: self.blocker,
