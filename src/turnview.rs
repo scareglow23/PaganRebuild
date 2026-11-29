@@ -881,9 +881,12 @@ impl Band<'_> {
 }
 
 /// Where the original never drew anything (under a walkway, behind a
-/// gate) the turned view has holes. A hole with something drawn above
-/// and below it is filled in the shade of what is above, like the
-/// shadow under an arch; open spaces (beyond the edge of the map) stay.
+/// gate, the side of a raised piece of ground the original showed only
+/// from the other side) the turned view has holes. A hole with something
+/// drawn above and below it is filled in shadow, with the grain of what
+/// lies below mirrored up into it (a bank of earth under a lawn, not
+/// streaks of the lawn's edge running down); open spaces (beyond the edge
+/// of the map) stay.
 fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
@@ -903,9 +906,15 @@ fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
                 continue;
             }
             let above = surf.pixels[((start - 1) * w + x) as usize];
-            let shade = |c: u32| ((c >> 16 & 0xFF) * 2 / 5) << 16 | ((c >> 8 & 0xFF) * 2 / 5) << 8 | ((c & 0xFF) * 2 / 5);
+            // darker towards the top (under the overhang)
+            let shade = |c: u32, k: u32| ((c >> 16 & 0xFF) * k / 100) << 16 | ((c >> 8 & 0xFF) * k / 100) << 8 | ((c & 0xFF) * k / 100);
+            let len = y - start;
             for yy in start..y {
-                surf.pixels[(yy * w + x) as usize] = shade(above);
+                // the pixel as far below the hole as this one is above its foot
+                let mirror = y + (y - 1 - yy);
+                let source = if mirror < h && ids[(mirror * w + x) as usize] != 0 { surf.pixels[(mirror * w + x) as usize] } else { above };
+                let k = 40 + 25 * (yy - start) as u32 / len.max(1) as u32;
+                surf.pixels[(yy * w + x) as usize] = shade(source, k);
             }
         }
     }

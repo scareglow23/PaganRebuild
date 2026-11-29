@@ -66,11 +66,12 @@ impl Game {
     /// Draws the Avatar's outline where he is hidden. `av_index`: his
     /// place in the map's item list. Returns how many pixels it drew.
     pub fn draw_avatar_outline(&mut self, surf: &mut Surface, av_index: Option<usize>) -> usize {
-        // (not while the view turns: the figures are drawn otherwise then)
+        // (also with the view turned: the turned view notes where it put
+        // his picture, mirrored or not, as the plain one does)
         // how much of him must be hidden (menu): while he can still be made
         // out well enough, the picture stays as it is
         let share = crate::menu::OUTLINE_SHARES[self.options.avatar_outline.min(crate::menu::OUTLINE_SHARES.len() - 1)];
-        let found = if share == 0 || self.view_turned() { None } else { self.hidden_part(av_index, surf.width, surf.height) };
+        let found = if share == 0 { None } else { self.hidden_part(av_index, surf.width, surf.height) };
         let Some(hidden) = found else {
             self.view.outline = OutlineFade::default();
             return 0;
