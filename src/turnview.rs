@@ -183,6 +183,12 @@ pub struct TurnView {
     /// and whether it is opening.
     hole_open: f32,
     hole_wanted: bool,
+    /// Sloped roofs made whole (see `roofs`), by their pieces; and per
+    /// shape and frame whether it is a piece of one.
+    roof_models: HashMap<u64, Rc<Model>>,
+    roof_piece: HashMap<(u32, u32), bool>,
+    /// Per piece (number and place): whether a room lies under it.
+    roof_hollow: HashMap<(u16, i32, i32, i32), bool>,
 }
 
 /// What the turned renderer needs to know about the scene.
@@ -243,6 +249,8 @@ impl TurnView {
     /// The Avatar's pictures changed (option "show armour"): what was built from them is stale.
     pub fn forget_models(&mut self) {
         self.models.retain(|k, _| k.0 != crate::outfit::AVATAR_SHAPE);
+        self.roof_models.clear();
+        self.roof_hollow.clear();
     }
 
     /// Back to the original side at once.
@@ -422,7 +430,14 @@ impl TurnView {
             list.floor = av.z;
         }
         let ceilings = ceilings(&drawn);
+        let roofs = self.roofs(scene, &drawn, shapes, (w, h));
         for (index, it, info, model) in drawn {
+            // a sloped roof: drawn whole with its first piece
+            let model = match roofs.get(&index) {
+                Some(Some(whole)) => Some(whole.clone()),
+                Some(None) => continue,
+                None => model,
+            };
             match model.as_ref() {
                 Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj),
                 _ => {
@@ -1062,6 +1077,246 @@ impl Band<'_> {
             }
         }
     }
+}
+
+impl TurnView {
+    /// Is a shape and frame a piece of a sloped roof: marked as roof, flat
+    /// (no height in the game's data, a flat picture): the slope is only
+    /// painted on it, with the ridges from the corners to the middle.
+    fn is_roof_piece(&mut self, shapes: &mut Shapes, it: &Item, info: &ShapeInfo) -> bool {
+        if !info.roof {
+            return false;
+        }
+        let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        if zd != 0 || xd < 32 || yd < 32 {
+            return false;
+        }
+        let key = (it.shape, it.frame);
+        if let Some(&known) = self.roof_piece.get(&key) {
+            return known;
+        }
+        // (flat on screen too: a roof drawn with height is left as it is)
+        let flat = shapes.get(it.shape).and_then(|s| s.frames.get(it.frame as usize).map(|f| f.height)).is_some_and(|fh| fh <= (xd + yd) / 8 + 2);
+        let piece = flat && !info.translucent && xd >= 64 && yd >= 64;
+        if crate::debug::env().models {
+            eprintln!("roof piece? shape {} frame {} box {xd}x{yd}: {piece}", it.shape, it.frame);
+        }
+        self.roof_piece.insert(key, piece);
+        piece
+    }
+
+    /// Does a room lie under a flat piece: the floor under its middle a
+    /// storey lower (not a carpet on the floor, not the ground itself).
+    fn over_room(&mut self, scene: &Scene, it: &Item, info: &ShapeInfo) -> bool {
+        let key = (it.id, it.x, it.y, it.z);
+        if let Some(&known) = self.roof_hollow.get(&key) {
+            return known;
+        }
+        let (xd, yd, _) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        let (mx, my) = (it.x - xd / 2, it.y - yd / 2);
+        let floor = scene.items.iter().filter(|o| o.in_world() && o.z < it.z && o.id != it.id).filter_map(|o| {
+            let oi = scene.infos.get(o.shape as usize)?;
+            let (oxd, oyd, ozd) = oi.footpad(o.flags & FLG_FLIPPED != 0);
+            (oi.land && mx < o.x && mx >= o.x - oxd && my < o.y && my >= o.y - oyd).then_some(o.z + ozd)
+        }).max();
+        let hollow = floor.is_some_and(|top| top <= it.z - ROOM_MIN);
+        if self.roof_hollow.len() > 20_000 {
+            self.roof_hollow.clear();
+        }
+        self.roof_hollow.insert(key, hollow);
+        hollow
+    }
+
+    /// Sloped roofs: their pieces lie flat at the height of the eaves and
+    /// the slope is only painted on them; turned, the painting looked
+    /// wrong. The pieces lying side by side at one height are made one
+    /// roof: each spot rises with its distance from the nearest edge (the
+    /// ridge in the middle, hips at the corners, where the paintings have
+    /// them), coloured from the pictures put together as in the original. Returns per item index: the whole
+    /// roof (for its frontmost piece) or None (the other pieces).
+    fn roofs(&mut self, scene: &Scene, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)], shapes: &mut Shapes, (w, h): (i32, i32)) -> HashMap<usize, Option<Rc<Model>>> {
+        let mut out = HashMap::default();
+        // every piece near the view (also those just outside it: the roof
+        // must not change shape while the view moves)
+        let on_screen: Vec<usize> = drawn.iter().map(|d| d.0).collect();
+        let mut seeds = Vec::new();
+        for (index, it, info, _) in drawn {
+            if self.is_roof_piece(shapes, it, info) && self.over_room(scene, it, info) {
+                seeds.push((*index, *it, *info));
+            }
+        }
+        if seeds.is_empty() {
+            return out;
+        }
+        let reach = 2 * w + 4 * h + 2048;
+        let (mx, my) = (seeds[0].1.x, seeds[0].1.y);
+        let mut pieces: Vec<(usize, Item, ShapeInfo)> = Vec::new();
+        for (index, it) in scene.items.iter().enumerate() {
+            if !it.in_world() || (it.x - mx).abs() > reach || (it.y - my).abs() > reach || it.flags & FLG_INVISIBLE != 0 {
+                continue;
+            }
+            if scene.z_limit.is_some_and(|limit| it.z >= limit) {
+                continue;
+            }
+            let Some(info) = scene.infos.get(it.shape as usize).copied() else { continue };
+            if self.is_roof_piece(shapes, it, &info) && self.over_room(scene, it, &info) {
+                pieces.push((index, *it, info));
+            }
+        }
+        // pieces touching at the same height belong together
+        let n = pieces.len();
+        let mut group: Vec<usize> = (0..n).collect();
+        fn root(g: &mut [usize], mut i: usize) -> usize {
+            while g[i] != i {
+                g[i] = g[g[i]];
+                i = g[i];
+            }
+            i
+        }
+        let bounds = |p: &(usize, Item, ShapeInfo)| {
+            let (xd, yd, _) = p.2.footpad(p.1.flags & FLG_FLIPPED != 0);
+            (p.1.x - xd, p.1.y - yd, p.1.x, p.1.y)
+        };
+        for a in 0..n {
+            for b in a + 1..n {
+                let (pa, pb) = (&pieces[a], &pieces[b]);
+                if pa.1.z != pb.1.z {
+                    continue;
+                }
+                let (ax0, ay0, ax1, ay1) = bounds(pa);
+                let (bx0, by0, bx1, by1) = bounds(pb);
+                if ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1 {
+                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                    group[ra] = rb;
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
+        for i in 0..n {
+            let g = root(&mut group, i);
+            groups.entry(g).or_default().push(i);
+        }
+        for members in groups.values() {
+            let members: Vec<(usize, Item, ShapeInfo)> = members.iter().map(|&i| pieces[i]).collect();
+            if !members.iter().any(|m| on_screen.contains(&m.0)) {
+                continue;
+            }
+            // the frontmost piece carries the roof
+            let Some(anchor) = members.iter().max_by_key(|m| (m.1.x + m.1.y, m.0)).copied() else { continue };
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for m in &members {
+                    (m.1.id, m.1.x, m.1.y, m.1.z, m.1.shape, m.1.frame, m.1.flags & FLG_FLIPPED).hash(&mut hasher);
+                }
+                hasher.finish()
+            };
+            let model = match self.roof_models.get(&key) {
+                Some(m) => m.clone(),
+                None => {
+                    let Some(m) = roof_model(&members, &anchor.1, shapes) else { continue };
+                    if self.roof_models.len() > 400 {
+                        self.roof_models.clear();
+                    }
+                    let m = Rc::new(m);
+                    self.roof_models.insert(key, m.clone());
+                    m
+                }
+            };
+            for m in &members {
+                out.insert(m.0, if m.0 == anchor.0 { Some(model.clone()) } else { None });
+            }
+        }
+        out
+    }
+}
+
+/// How far a floor must lie under a roof piece for a room under it.
+const ROOM_MIN: i32 = 32;
+
+/// How steep the roofs are made (height per distance from the eaves).
+const ROOF_SLOPE: f32 = 0.4;
+
+/// A sloped roof as cubes (see `TurnView::roofs`), relative to `anchor`.
+fn roof_model(members: &[(usize, Item, ShapeInfo)], anchor: &Item, shapes: &mut Shapes) -> Option<Model> {
+    let fl = |it: &Item| it.flags & FLG_FLIPPED != 0;
+    let mut pics = Vec::new();
+    for m in members {
+        let s = shapes.get(m.1.shape)?;
+        pics.push((m.1, m.2, s));
+    }
+    let x0 = pics.iter().map(|p| p.0.x - p.1.footpad(fl(&p.0)).0).min()?;
+    let y0 = pics.iter().map(|p| p.0.y - p.1.footpad(fl(&p.0)).1).min()?;
+    let x1 = pics.iter().map(|p| p.0.x).max()?;
+    let y1 = pics.iter().map(|p| p.0.y).max()?;
+    let z = anchor.z;
+    let (nx, ny) = ((x1 - x0) / XY, (y1 - y0) / XY);
+    if nx <= 0 || ny <= 0 || nx * ny > 200_000 {
+        return None;
+    }
+    let mut inside = vec![false; (nx * ny) as usize];
+    for p in &pics {
+        let (xd, yd, _) = p.1.footpad(fl(&p.0));
+        for ky in ((p.0.y - yd - y0) / XY).max(0)..((p.0.y - y0) / XY).min(ny) {
+            for kx in ((p.0.x - xd - x0) / XY).max(0)..((p.0.x - x0) / XY).min(nx) {
+                inside[(ky * nx + kx) as usize] = true;
+            }
+        }
+    }
+    let is_in = |kx: i32, ky: i32| kx >= 0 && ky >= 0 && kx < nx && ky < ny && inside[(ky * nx + kx) as usize];
+    // how far (cells) to the nearest edge, straight across
+    let mut dist = vec![0i32; (nx * ny) as usize];
+    for ky in 0..ny {
+        for kx in 0..nx {
+            if !is_in(kx, ky) {
+                continue;
+            }
+            let steps = |dx: i32, dy: i32| (1..).find(|&t| !is_in(kx + dx * t, ky + dy * t)).unwrap_or(1);
+            dist[(ky * nx + kx) as usize] = steps(1, 0).min(steps(-1, 0)).min(steps(0, 1)).min(steps(0, -1));
+        }
+    }
+    // the pictures put together: the colour at a point of the world as
+    // the original shows it (the piece drawn last in front)
+    let mut order: Vec<usize> = (0..pics.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(pics[i].0.x + pics[i].0.y));
+    let colour_at = |px: i32, py: i32, pz: i32| -> Option<u8> {
+        for &i in &order {
+            let (it, _, s) = &pics[i];
+            let f = s.frames.get(it.frame as usize)?;
+            let (rx, ry, rz) = (px - it.x, py - it.y, pz - it.z);
+            let (sx, sy) = ((rx - ry).div_euclid(4), (rx + ry).div_euclid(8) - rz);
+            if let Some((col, row)) = frame_pixel(f, fl(it), sx, sy) {
+                let c = f.pixels[(row * f.width + col) as usize];
+                if c != TRANSPARENT {
+                    return Some(c as u8);
+                }
+            }
+        }
+        None
+    };
+    let middle = |kx: i32, ky: i32| (x0 + kx * XY + XY / 2, y0 + ky * XY + XY / 2);
+    let height = |d: i32| ((d as f32 - 0.5) * XY as f32 * ROOF_SLOPE).round() as i32;
+    let around: Vec<(i32, i32)> = (0..=3).flat_map(ring).collect();
+    let hgt = |kx: i32, ky: i32| if is_in(kx, ky) { height(dist[(ky * nx + kx) as usize]) } else { 0 };
+    let mut cubes = Vec::new();
+    for ky in 0..ny {
+        for kx in 0..nx {
+            if !is_in(kx, ky) {
+                continue;
+            }
+            let hh = hgt(kx, ky).max(0);
+            let (cx, cy) = middle(kx, ky);
+            // (the painting seen from above: where the spot lies on the flat piece)
+            let Some(colour) = around.iter().find_map(|&(dx, dy)| colour_at(cx + dx * 4, cy + dy * 4, z)) else { continue };
+            // down to the lowest neighbour (no gaps where it is steep; the
+            // eaves at the edges)
+            let low = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|&(a, b)| hgt(kx + a, ky + b)).min().unwrap_or(0).min(hh);
+            for dz in low.max(0)..=hh {
+                cubes.push(Cube { dx: (x0 + kx * XY - anchor.x) as i16, dy: (y0 + ky * XY - anchor.y) as i16, dz: dz as i16, colour });
+            }
+        }
+    }
+    Some(Model::Cubes(cubes))
 }
 
 /// People under a floor or roof (a soldier in the hall below the palace
