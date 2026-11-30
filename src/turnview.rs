@@ -1235,7 +1235,7 @@ impl TurnView {
 const ROOM_MIN: i32 = 32;
 
 /// How steep the roofs are made (height per distance from the eaves).
-const ROOF_SLOPE: f32 = 0.4;
+const ROOF_SLOPE: f32 = 0.25;
 
 /// A sloped roof as cubes (see `TurnView::roofs`), relative to `anchor`.
 fn roof_model(members: &[(usize, Item, ShapeInfo)], anchor: &Item, shapes: &mut Shapes) -> Option<Model> {
