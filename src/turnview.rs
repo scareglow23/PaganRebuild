@@ -189,7 +189,24 @@ pub struct TurnView {
     roof_piece: HashMap<(u32, u32), bool>,
     /// Per piece (number and place): whether a room lies under it.
     roof_hollow: HashMap<(u16, i32, i32, i32), bool>,
+    /// The cubes of the models as last put on screen (see `Placed`).
+    placed: Placed,
+    /// Floor blocks without the sides another block of the same height
+    /// lies against (by model and the sides: +x, -x, +y, -y).
+    inner: HashMap<(*const Model, u8), (Rc<Model>, Rc<Model>)>,
 }
+
+/// The cubes of each model on screen relative to the item (x, y, depth,
+/// colour), sorted by rows, with the rows they reach: the same for every
+/// picture at one angle and palette, so kept from one to the next (the
+/// model is kept with them, so that its place in memory is not reused).
+#[derive(Default)]
+struct Placed {
+    key: (u32, u64),
+    models: HashMap<(*const Model, bool), (Rc<Model>, PlacedCubes)>,
+}
+
+type PlacedCubes = std::sync::Arc<(Vec<(f32, f32, f32, u32)>, (f32, f32), (f32, f32, f32), bool)>;
 
 /// What the turned renderer needs to know about the scene.
 pub struct Scene<'a> {
@@ -251,6 +268,8 @@ impl TurnView {
         self.models.retain(|k, _| k.0 != crate::outfit::AVATAR_SHAPE);
         self.roof_models.clear();
         self.roof_hollow.clear();
+        self.placed.models.clear();
+        self.inner.clear();
     }
 
     /// Back to the original side at once.
@@ -421,6 +440,11 @@ impl TurnView {
         // 2. the cubes of every model once on screen (relative to the
         // item), the pictures of the upright things; the list of jobs
         let mut list = DrawList::default();
+        let pal_sum = scene.pal.colors.iter().enumerate().fold(0u64, |a, (i, &c)| a.wrapping_mul(31).wrapping_add(c as u64 ^ i as u64));
+        let placed_key = (xf.angle.to_bits(), pal_sum);
+        if self.placed.key != placed_key || self.placed.models.len() > 3000 {
+            self.placed = Placed { key: placed_key, models: HashMap::default() };
+        }
         if let Some(av) = scene.see_through.and_then(|i| scene.items.get(i)).filter(|av| av.in_world()) {
             let (ax, ay, _) = proj.point(av.x, av.y, av.z);
             // (the middle of the body; a little nearer than his middle on
@@ -431,6 +455,14 @@ impl TurnView {
         }
         let ceilings = ceilings(&drawn);
         let roofs = self.roofs(scene, &drawn, shapes, (w, h));
+        // Floor blocks side by side: the sides they lie against each other
+        // with are never seen (about half the cubes of the floor).
+        let slab = |it: &Item, info: &ShapeInfo, model: &Option<Rc<Model>>| {
+            let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+            (info.land && !info.translucent && zd <= 8 && matches!(model.as_deref(), Some(Model::Cubes(..)))).then_some((xd, yd, zd))
+        };
+        let slabs: crate::hash::HashSet<(i32, i32, i32, i32, i32)> =
+            drawn.iter().filter_map(|(_, it, info, m)| slab(it, info, m).map(|(xd, yd, zd)| (it.x, it.y, it.z + zd, xd, yd))).collect();
         for (index, it, info, model) in drawn {
             // a sloped roof: drawn whole with its first piece
             let model = match roofs.get(&index) {
@@ -438,8 +470,17 @@ impl TurnView {
                 Some(None) => continue,
                 None => model,
             };
+            let model = match (slab(&it, &info, &model), model) {
+                (Some((xd, yd, zd)), Some(m)) => {
+                    let top = it.z + zd;
+                    let has = |x: i32, y: i32| slabs.contains(&(x, y, top, xd, yd));
+                    let sides = (has(it.x + xd, it.y) as u8) | (has(it.x - xd, it.y) as u8) << 1 | (has(it.x, it.y + yd) as u8) << 2 | (has(it.x, it.y - yd) as u8) << 3;
+                    Some(if sides == 0 { m } else { self.inner_model(&m, sides, xd, yd) })
+                }
+                (_, model) => model,
+            };
             match model.as_ref() {
-                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj),
+                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj, &mut self.placed),
                 _ => {
                     let top = ceilings.get(&index).map_or(i32::MAX, |&c| c - it.z);
                     self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref(), top)
@@ -447,7 +488,7 @@ impl TurnView {
             }
         }
         if crate::debug::env().trace {
-            let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].len(), _ => 0 }).sum();
+            let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].0.len(), _ => 0 }).sum();
             let cut = list.jobs.iter().filter(|j| matches!(j, Job::Cubes { cut: true, .. })).count();
             eprintln!("turned picture: {} items, {cubes} cubes, {} models cached, {cut} cut away round {:?}", list.painted.len(), self.models.len(), list.hole);
         }
@@ -584,12 +625,21 @@ impl TurnView {
         let band = ((h + cores - 1) / cores).max(1);
         let chunk = (band * w) as usize;
         // only plain data goes to the workers (the list also holds Rc's)
-        let (frames, jobs, cubes, spans) = (&frames, &list.jobs[..], &list.cubes[..], &list.spans[..]);
+        let (frames, jobs, cubes) = (&frames, &list.jobs[..], &list.cubes[..]);
         let Self { depth, ids, behind, .. } = self;
         let parts: Vec<_> = surf.pixels.chunks_mut(chunk).zip(depth.chunks_mut(chunk)).zip(ids.chunks_mut(chunk)).zip(behind.chunks_mut(chunk)).collect();
         let (seen, hidden) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         // (measured only where his picture is, and only if anything may be
         // cut away at all: every pixel drawn would pass by it)
+        // the solid things nearest first: then much of what lies behind is
+        // found hidden as a whole and left out (floors under a roof)
+        let all: Vec<usize> = (0..jobs.len()).collect();
+        let mut near_first = all.clone();
+        let near = |j: &Job| match *j {
+            Job::Cubes { slot, ad, .. } => ad + cubes[slot].2 .2,
+            Job::Board { base, .. } => base + 10_000.0,
+        };
+        near_first.sort_by(|&a, &b| near(&jobs[b]).total_cmp(&near(&jobs[a])));
         let any_cut = jobs.iter().any(|j| matches!(j, Job::Cubes { cut: true, .. } | Job::Board { cut: true, .. }));
         let rect = list.av_rect.filter(|_| any_cut && av_id != 0);
         crate::pool::each(parts, |b, (((pixels, depth), ids), behind)| {
@@ -603,9 +653,18 @@ impl TurnView {
             // Translucent things (the glow of a lamp on the floor) go over
             // what is drawn, once all the solid things are there.
             for pass_trans in [false, true] {
-                for job in jobs.iter().filter(|j| j.translucent() == pass_trans) {
+                let order: &[usize] = if pass_trans { &all } else { &near_first };
+                for job in order.iter().map(|&i| &jobs[i]).filter(|j| j.translucent() == pass_trans) {
                     match *job {
-                        Job::Cubes { slot, ax, ay, ad, id, trans, cut } => band.cubes(&cubes[slot], spans[slot], (ax, ay, ad), id, trans, slant, cut, hole),
+                        Job::Cubes { slot, ax, ay, ad, id, trans, cut } => {
+                            // all of it behind what is already there: left out
+                            let (left, right, nearest) = cubes[slot].2;
+                            let (lo, hi) = cubes[slot].1;
+                            if !trans && !cut && band.hidden((ax + left, ay + lo, ax + right, ay + hi), ad + nearest) {
+                                continue;
+                            }
+                            band.cubes(&cubes[slot].0, cubes[slot].3, cubes[slot].1, (ax, ay, ad), id, trans, slant, cut, hole)
+                        }
                         Job::Board { pic, ox, oy, mirror, base, foot, top, bias, id, trans, cut } => band.board(frames[pic], (ox, oy), mirror, base, foot, top, bias, id, trans, cut, hole),
                     }
                 }
@@ -865,11 +924,8 @@ impl Job {
 #[derive(Default)]
 struct DrawList {
     jobs: Vec<Job>,
-    /// Per model drawn as cubes: its cubes in the view relative to the
-    /// item (x, y, depth, colour) ...
-    cubes: Vec<Vec<(f32, f32, f32, u32)>>,
-    /// ... the rows they reach ...
-    spans: Vec<(f32, f32)>,
+    /// Per model drawn as cubes: its cubes on screen (see `Placed`) ...
+    cubes: Vec<PlacedCubes>,
     /// ... and which model is where in these lists.
     slots: HashMap<*const Model, usize>,
     /// The pictures of the upright things: shape and frame.
@@ -902,24 +958,42 @@ impl DrawList {
 
     /// Adds an item drawn as cubes; the cubes of a model are put on
     /// screen once for all items using it.
-    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, pal: &Palette, proj: &Projection) {
+    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, pal: &Palette, proj: &Projection, kept: &mut Placed) {
         let Model::Cubes(cubes) = &**model else { return };
         let key = Rc::as_ptr(model);
         let slot = match self.slots.get(&key) {
             Some(&slot) => slot,
             None => {
-                let placed: Vec<_> = cubes
-                    .iter()
-                    .map(|q| {
-                        let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
-                        let colour = if info.translucent { q.colour as u32 } else { pal.colors[q.colour as usize] };
-                        (sx, sy, d, colour)
-                    })
-                    .collect();
-                let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-                let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+                let placed = match kept.models.get(&(key, info.translucent)) {
+                    Some((_, p)) => p.clone(),
+                    None => {
+                        let mut placed: Vec<_> = cubes
+                            .iter()
+                            .map(|q| {
+                                let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
+                                let colour = if info.translucent { q.colour as u32 } else { pal.colors[q.colour as usize] };
+                                (sx, sy, d, colour)
+                            })
+                            .collect();
+                        // by rows: each band of the picture finds its own at
+                        // once (not while the view turns: kept only for
+                        // one picture then)
+                        let sorted = (proj.xf.angle / 90.0).fract().abs() <= 0.01;
+                        if sorted {
+                            placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+                        }
+                        let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+                        let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+                        // (also the columns they reach, and the nearest)
+                        let left = placed.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+                        let right = placed.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+                        let nearest = placed.iter().map(|p| p.2).fold(f32::MIN, f32::max);
+                        let p: PlacedCubes = std::sync::Arc::new((placed, (lo - 2.0, hi + 4.0), (left - 2.0, right + 4.0, nearest), sorted));
+                        kept.models.insert((key, info.translucent), (model.clone(), p.clone()));
+                        p
+                    }
+                };
                 self.cubes.push(placed);
-                self.spans.push((lo - 2.0, hi + 4.0));
                 self.slots.insert(key, self.cubes.len() - 1);
                 self.cubes.len() - 1
             }
@@ -963,6 +1037,23 @@ impl Band<'_> {
     #[inline(always)]
     fn at(&self, px: i32, py: i32) -> Option<usize> {
         (px >= 0 && py >= self.y0 && px < self.w && py < self.y1).then(|| ((py - self.y0) * self.w + px) as usize)
+    }
+
+    /// Is everything in the rectangle (x0, y0, x1, y1) of the picture
+    /// already nearer than `d` (and drawn)?
+    fn hidden(&self, (x0, y0, x1, y1): (f32, f32, f32, f32), d: f32) -> bool {
+        let (xa, xb) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(self.w));
+        let (ya, yb) = ((y0.floor() as i32).max(self.y0), (y1.ceil() as i32).min(self.y1));
+        if xa >= xb || ya >= yb {
+            return true;
+        }
+        for yy in ya..yb {
+            let row = ((yy - self.y0) * self.w) as usize;
+            if self.depth[row + xa as usize..row + xb as usize].iter().any(|&p| p <= d) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Seeing through: the place of a pixel in the rectangle round the
@@ -1024,20 +1115,49 @@ impl Band<'_> {
 
     /// The cubes of a model placed at `(ax, ay)` with depth `ad`; `span`:
     /// the rows they reach relative to it.
-    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool, cut: bool, hole: Option<(f32, f32, f32)>) {
+    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], sorted: bool, (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool, cut: bool, hole: Option<(f32, f32, f32)>) {
         // nothing of it in this band?
         if ay + hi < self.y0 as f32 || ay + lo >= self.y1 as f32 {
             return;
         }
         let (cw, ch) = if slant { (3, 3) } else { (2, 3) };
         self.cutting = cut;
-        for &(ox, oy, od, colour) in cubes {
+        // (the cubes are sorted by rows: only those reaching this band)
+        let (first, last) = if sorted {
+            (cubes.partition_point(|c| c.1 < self.y0 as f32 - ay - ch as f32 - 1.0), cubes.partition_point(|c| c.1 < self.y1 as f32 - ay + 2.0))
+        } else {
+            (0, cubes.len())
+        };
+        for &(ox, oy, od, colour) in &cubes[first..last.max(first)] {
             let py = (ay + oy).floor() as i32 - 1;
             if py + ch <= self.y0 || py >= self.y1 {
                 continue;
             }
             let px = (ax + ox).floor() as i32 - 1;
             let d = ad + od;
+            // the common case (solid, not cut away, away from the Avatar's
+            // rectangle): straight into the band
+            let (rx0, ry0, rx1, ry1) = self.rect;
+            if !cut && !trans && (px >= rx1 || px + cw <= rx0 || py >= ry1 || py + ch <= ry0) {
+                let (xa, xb) = (px.max(0), (px + cw).min(self.w));
+                for yy in py.max(self.y0)..(py + ch).min(self.y1) {
+                    let row = ((yy - self.y0) * self.w) as usize;
+                    for xx in xa..xb {
+                        let p = row + xx as usize;
+                        if d > self.depth[p] {
+                            if self.ids[p] != id {
+                                self.behind[p] = self.ids[p];
+                            }
+                            self.depth[p] = d;
+                            self.ids[p] = id;
+                            self.pixels[p] = colour;
+                        } else if self.ids[p] != id && self.behind[p] == 0 {
+                            self.behind[p] = id;
+                        }
+                    }
+                }
+                continue;
+            }
             for yy in py..py + ch {
                 for xx in px..px + cw {
                     if cut {
@@ -1241,6 +1361,7 @@ impl TurnView {
                     let Some(m) = roof_model(&members, &anchor.1, shapes) else { continue };
                     if self.roof_models.len() > 400 {
                         self.roof_models.clear();
+                        self.placed.models.clear();
                     }
                     let m = Rc::new(m);
                     self.roof_models.insert(key, m.clone());
@@ -1341,6 +1462,42 @@ fn roof_model(members: &[(usize, Item, ShapeInfo)], anchor: &Item, shapes: &mut 
         }
     }
     Some(Model::Cubes(cubes))
+}
+
+impl TurnView {
+    /// A floor block's model without the sides `sides` (see `inner`):
+    /// what is left of them is the top layer.
+    fn inner_model(&mut self, m: &Rc<Model>, sides: u8, xd: i32, yd: i32) -> Rc<Model> {
+        let key = (Rc::as_ptr(m), sides);
+        if let Some((_, inner)) = self.inner.get(&key) {
+            return inner.clone();
+        }
+        let Model::Cubes(cubes) = &**m else { return m.clone() };
+        let (nx, ny) = (xd / XY, yd / XY);
+        // the top of each column (the ground is not always even)
+        let mut tops: HashMap<(i16, i16), i16> = HashMap::default();
+        for q in cubes {
+            let t = tops.entry((q.dx, q.dy)).or_insert(q.dz);
+            *t = (*t).max(q.dz);
+        }
+        let kept = cubes
+            .iter()
+            .filter(|q| {
+                let (kx, ky) = ((q.dx as i32 + xd) / XY, (q.dy as i32 + yd) / XY);
+                // what lies against another block: only its top stays
+                let covered = (kx == nx - 1 && sides & 1 != 0) || (kx == 0 && sides & 2 != 0) || (ky == ny - 1 && sides & 4 != 0) || (ky == 0 && sides & 8 != 0);
+                let open = (kx == nx - 1 && sides & 1 == 0) || (kx == 0 && sides & 2 == 0) || (ky == ny - 1 && sides & 4 == 0) || (ky == 0 && sides & 8 == 0);
+                !covered || open || tops.get(&(q.dx, q.dy)) == Some(&q.dz)
+            })
+            .map(|q| Cube { dx: q.dx, dy: q.dy, dz: q.dz, colour: q.colour })
+            .collect();
+        let inner = Rc::new(Model::Cubes(kept));
+        if self.inner.len() > 4000 {
+            self.inner.clear();
+        }
+        self.inner.insert(key, (m.clone(), inner.clone()));
+        inner
+    }
 }
 
 /// People under a floor or roof (a soldier in the hall below the palace
