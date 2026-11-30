@@ -298,7 +298,7 @@ impl TurnView {
             return Some(m.clone());
         }
         let s = shapes.get(shape)?;
-        let f = s.frames.get(frame as usize)?;
+        let f = &s.frames[stand_in(&s, frame as usize, info)?];
         let (xd, yd, zd) = info.footpad(flipped);
         // The ground pictures leave their edges out (the next tile covers
         // them): there the nearest drawn pixel is used.
@@ -552,15 +552,13 @@ impl TurnView {
         let oy = fy.round() as i32 + offset.1;
         let foot = fy.round() as i32;
         let Some(shape) = shapes.get(it.shape) else { return };
-        if shape.frames.get(frame as usize).is_none() {
-            return;
-        }
+        let Some(pic) = stand_in(&shape, frame as usize, info) else { return };
         if scene.see_through == Some(index) {
-            let f = &shape.frames[frame as usize];
+            let f = &shape.frames[pic];
             let x0 = if mirror { ox + f.xoff - f.width } else { ox - f.xoff };
             list.av_rect = Some((x0, oy - f.yoff, x0 + f.width, oy - f.yoff + f.height));
         }
-        list.boards.push((shape, frame as usize));
+        list.boards.push((shape, pic));
         let cut = list.cut_away(it, info, proj);
         list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent, cut });
         // the weapon in the Avatar's hand, just in front of him
@@ -752,6 +750,32 @@ impl Grid {
 
 /// The pixel (column, row) of a frame at a position relative to its
 /// anchor (the item's position), if it lies within the frame.
+/// The picture to show turned for frame `frame` of a shape: itself, but
+/// for one all of one colour (the black pieces of rock that cover what
+/// lies beyond, meant to be seen only from the front: turned they stood
+/// as a black wall) the rock of another frame about as large. Only for
+/// tall things: black ground is the dark beyond the map, and stays.
+fn stand_in(s: &Shape, frame: usize, info: &ShapeInfo) -> Option<usize> {
+    let f = s.frames.get(frame)?;
+    if info.z * 8 < 24 || !one_colour(f) {
+        return Some(frame);
+    }
+    let off = |o: &Frame| (o.width - f.width).abs() + (o.height - f.height).abs();
+    Some(s.frames.iter().enumerate().filter(|(_, o)| off(o) <= 8 && !one_colour(o)).min_by_key(|(_, o)| off(o)).map_or(frame, |(i, _)| i))
+}
+
+/// Is a picture all of one colour (but for a few pixels)?
+fn one_colour(f: &Frame) -> bool {
+    let mut seen = f.pixels.iter().filter(|&&c| c != TRANSPARENT);
+    let Some(&first) = seen.next() else { return false };
+    let (mut same, mut all) = (1usize, 1usize);
+    for &c in seen {
+        all += 1;
+        same += (c == first) as usize;
+    }
+    all >= 64 && same * 100 >= all * 98
+}
+
 fn frame_pixel(f: &Frame, flipped: bool, sx: i32, sy: i32) -> Option<(i32, i32)> {
     let col = if flipped { f.xoff - 1 - sx } else { sx + f.xoff };
     let row = sy + f.yoff;
