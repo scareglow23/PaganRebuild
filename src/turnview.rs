@@ -325,7 +325,11 @@ impl TurnView {
         // The ground pictures leave their edges out (the next tile covers
         // them): there the nearest drawn pixel is used.
         let reach = if zd == 0 || info.land { 3 } else { 0 };
-        let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach);
+        // Bones and rubble on the floor are painted with black between
+        // the pieces; as cubes that black became a dark slab on the floor
+        // when turned. There it is left out: the floor shows through.
+        let debris = info.land && !info.occl && !info.roof && zd > 0 && zd <= 8 && black_between(f);
+        let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach, debris);
         let opaque = f.pixels.iter().filter(|&&c| c != TRANSPARENT).count().max(1) as f32;
         let hit = f.pixels.iter().zip(&covered).filter(|(&c, &cov)| c != TRANSPARENT && cov).count() as f32;
         let inside = covered.iter().filter(|&&c| c).count().max(1) as f32;
@@ -710,7 +714,7 @@ impl Grid {
     /// Samples a frame for a box of size `(xd, yd, zd)`; also returns
     /// which of the frame's pixels the cubes cover. `reach`: how far
     /// around a cube's pixel to look for a drawn one.
-    fn sample(f: &Frame, flipped: bool, (xd, yd, zd): (i32, i32, i32), reach: i32) -> (Grid, Vec<bool>) {
+    fn sample(f: &Frame, flipped: bool, (xd, yd, zd): (i32, i32, i32), reach: i32, no_black: bool) -> (Grid, Vec<bool>) {
         let mut covered = vec![false; (f.width * f.height).max(0) as usize];
         let (nx, ny, nz) = ((xd / XY).max(1), (yd / XY).max(1), (zd / Z).max(1));
         let mut grid = Grid { nx, ny, nz, cells: vec![None; (nx * ny * nz) as usize] };
@@ -732,7 +736,7 @@ impl Grid {
                     grid.cells[i] = around.iter().find_map(|&(ddx, ddy)| {
                         let (col, row) = frame_pixel(f, flipped, sx + ddx, sy + ddy)?;
                         let c = f.pixels[(row * f.width + col) as usize];
-                        (c != TRANSPARENT).then_some(c as u8)
+                        (c != TRANSPARENT && !(no_black && c == BLACK)).then_some(c as u8)
                     });
                 }
             }
@@ -1557,6 +1561,33 @@ fn ceilings(drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<us
 fn in_hole((hx, hy, open): (f32, f32, f32), x: i32, y: i32) -> bool {
     let r = ((x as f32 - hx).powi(2) + (y as f32 - hy).powi(2)).sqrt() / open;
     r < HOLE_SOFT || (r < HOLE && (x + y) & 1 == 0)
+}
+
+/// Palette index of black (the gaps painted between bones, see `model`).
+const BLACK: u16 = 0;
+
+/// Is a picture of something lying on the floor painted with black
+/// between its pieces (bones, rubble): a fifth or more of it black, and
+/// a tenth of that black inside the picture, not at its edge (twigs
+/// along the eaves and plates have a black edge: that stays) - or half
+/// of it black (a heap of skulls in its own shadow).
+fn black_between(f: &Frame) -> bool {
+    let at = |c: i32, r: i32| (c >= 0 && r >= 0 && c < f.width && r < f.height).then(|| f.pixels[(r * f.width + c) as usize]);
+    let (mut drawn, mut black, mut inner) = (0, 0, 0);
+    for r in 0..f.height {
+        for c in 0..f.width {
+            match at(c, r) {
+                Some(TRANSPARENT) | None => continue,
+                Some(BLACK) => {
+                    black += 1;
+                    inner += [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().all(|&(dx, dy)| at(c + dx, r + dy).is_some_and(|p| p != TRANSPARENT)) as i32;
+                }
+                Some(_) => {}
+            }
+            drawn += 1;
+        }
+    }
+    drawn > 0 && black * 5 >= drawn && (inner * 10 >= black || black * 2 >= drawn)
 }
 
 /// Where the original never drew anything (under a walkway, behind a
