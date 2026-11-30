@@ -180,15 +180,17 @@ impl Game {
     /// The point on screen the pointer's direction is seen from (see
     /// `pointer_direction`). Walking towards the pointer goes from here
     /// too, so that he goes the way the arrow points (as in the original,
-    /// where both are one). In the original the arrow turns round his
-    /// feet: right beside them it points straight to the side, right under
-    /// them straight down (screenshots of the original). (Pixels of the
-    /// view are pixels of the original pictures, whatever the size of the
-    /// view; taken 14 below the feet and grown with the view, the arrow
-    /// turned round a point under him.)
+    /// where both are one). The original takes 14 pixels below the middle
+    /// of the screen, and its camera looks at the Avatar 20 above where he
+    /// stands (ScummVM's Mouse::getMouseDirectionWorld, CameraProcess): so
+    /// 6 pixels above his feet. (Pixels of the view are pixels of the
+    /// original pictures, whatever the size of the view; taken 14 below
+    /// the feet and grown with the view, the arrow turned round a point
+    /// under him; taken right at the feet, just under them to the right it
+    /// pointed down-right where the original points down.)
     pub fn pointer_origin(&self) -> (f32, f32) {
         let av = self.avatar();
         let (ax, ay) = self.to_screen(av.x, av.y, av.z);
-        (ax as f32, ay as f32)
+        (ax as f32, ay as f32 - 6.0)
     }
 }
