@@ -227,6 +227,8 @@ pub struct Scene<'a> {
     /// The Avatar's outline is shown where he is hidden (option): then
     /// the landscape is not cut away (see `DrawList::ground`).
     pub outline: bool,
+    /// He is under the open sky (not in a cave, dungeon or cellar).
+    pub sky: bool,
 }
 
 impl TurnView {
@@ -429,7 +431,10 @@ impl TurnView {
         if self.placed.key != placed_key || self.placed.models.len() > 3000 {
             self.placed = Placed { key: placed_key, models: HashMap::default() };
         }
-        if let Some(av) = scene.see_through.and_then(|i| scene.items.get(i)).filter(|av| av.in_world()) {
+        // In caves and dungeons what stands in front of him is the rock
+        // itself: a round hole in it looked wrong; the outline shows him.
+        let see_through = scene.see_through.filter(|_| scene.sky || !scene.outline);
+        if let Some(av) = see_through.and_then(|i| scene.items.get(i)).filter(|av| av.in_world()) {
             let (ax, ay, _) = proj.point(av.x, av.y, av.z);
             // (the middle of the body; a little nearer than his middle on
             // the ground, so that what stands right at his front edge stays)

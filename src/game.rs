@@ -1194,6 +1194,8 @@ impl Game {
         let lights = if lighting { Some(self.lights(&xf)) } else { None };
         // under the open sky (for shadows and the general light), and the time of day
         let sky = (self.options.shadows || lighting) && self.sky_here(avatar.x, avatar.y);
+        // (turned: in caves no hole is cut to see him, see turnview)
+        let under_sky = if self.options.shadows || lighting { sky } else { angle != 0.0 && self.sky_here(avatar.x, avatar.y) };
         let hour = (self.tick.wrapping_add(self.time_offset) / 30 % (24 * 900)) as f32 / 900.0;
         let outside = self.ambient_light(crate::lighting::ambient(hour, sky));
         let look = crate::lighting::Look::by_day(outside);
@@ -1246,6 +1248,7 @@ impl Game {
                 overlay: overlay.and_then(|(shape, frame, dx, dy)| Some((av_index?, shape, frame, dx, dy))),
                 see_through: av_index,
                 outline: self.options.avatar_outline != 0,
+                sky: under_sky,
             };
             turn.render(surf, &xf, &scene, shapes)
         };
