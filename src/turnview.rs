@@ -540,6 +540,11 @@ impl TurnView {
         if shape.frames.get(frame as usize).is_none() {
             return;
         }
+        if scene.see_through == Some(index) {
+            let f = &shape.frames[frame as usize];
+            let x0 = if mirror { ox + f.xoff - f.width } else { ox - f.xoff };
+            list.av_rect = Some((x0, oy - f.yoff, x0 + f.width, oy - f.yoff + f.height));
+        }
         list.boards.push((shape, frame as usize));
         let cut = list.cut_away(it, info, proj);
         list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent, cut });
@@ -570,14 +575,18 @@ impl TurnView {
         let Self { depth, ids, behind, .. } = self;
         let parts: Vec<_> = surf.pixels.chunks_mut(chunk).zip(depth.chunks_mut(chunk)).zip(ids.chunks_mut(chunk)).zip(behind.chunks_mut(chunk)).collect();
         let (seen, hidden) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        // (measured only where his picture is, and only if anything may be
+        // cut away at all: every pixel drawn would pass by it)
+        let any_cut = jobs.iter().any(|j| matches!(j, Job::Cubes { cut: true, .. } | Job::Board { cut: true, .. }));
+        let rect = list.av_rect.filter(|_| any_cut && av_id != 0);
         crate::pool::each(parts, |b, (((pixels, depth), ids), behind)| {
             let y0 = b as i32 * band;
             let y1 = (y0 + band).min(h);
             let mixed = vec![0; pixels.len()];
-            let cut_depth = vec![f32::MIN; pixels.len()];
-            let av_depth = vec![f32::MIN; pixels.len()];
-            let kept_depth = vec![f32::MIN; pixels.len()];
-            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, cut_depth, av_depth, kept_depth, cutting: false, av_id, colours: &pal.colors, xform: &pal.xform };
+            let rect = rect.map(|(x0, ry0, x1, ry1)| (x0.max(0), ry0.max(y0), x1.min(w), ry1.min(y1))).filter(|r| r.0 < r.2 && r.1 < r.3).unwrap_or((0, 0, 0, 0));
+            let area = ((rect.2 - rect.0) * (rect.3 - rect.1)) as usize;
+            let (cut_depth, av_depth, kept_depth) = (vec![f32::MIN; area], vec![f32::MIN; area], vec![f32::MIN; area]);
+            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, rect, cut_depth, av_depth, kept_depth, cutting: false, av_id, colours: &pal.colors, xform: &pal.xform };
             // Translucent things (the glow of a lamp on the floor) go over
             // what is drawn, once all the solid things are there.
             for pass_trans in [false, true] {
@@ -694,7 +703,9 @@ impl Grid {
             for ky in 0..self.ny {
                 for kx in 0..self.nx {
                     let Some(colour) = self.cells[self.index(kx, ky, kz)] else { continue };
-                    let outside = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+                    // (open only below: the view always looks down, the
+                    // underside of a floor is never seen)
+                    let outside = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)]
                         .iter()
                         .any(|&(a, b, c)| !self.filled(kx + a, ky + b, kz + c));
                     if !outside {
@@ -829,6 +840,8 @@ struct DrawList {
     /// how near (depth on the ground) a thing must be to be cut away.
     hole: Option<(f32, f32)>,
     near: f32,
+    /// Where the Avatar's picture lies on screen (x0, y0, x1, y1).
+    av_rect: Option<(i32, i32, i32, i32)>,
     /// The Avatar's height.
     floor: i32,
 }
@@ -893,6 +906,8 @@ struct Band<'a> {
     mixed: Vec<u32>,
     /// Seeing through, per pixel: the nearest of what may be cut away, and
     /// of the Avatar's figure (`av_id`), drawn or not.
+    /// (in the rectangle `rect` round his picture: x0, y0, x1, y1)
+    rect: (i32, i32, i32, i32),
     cut_depth: Vec<f32>,
     av_depth: Vec<f32>,
     /// ... and of everything else solid (what stays when the hole opens);
@@ -906,22 +921,34 @@ struct Band<'a> {
 
 impl Band<'_> {
     /// The index of a pixel of the band.
+    #[inline(always)]
     fn at(&self, px: i32, py: i32) -> Option<usize> {
         (px >= 0 && py >= self.y0 && px < self.w && py < self.y1).then(|| ((py - self.y0) * self.w + px) as usize)
     }
 
+    /// Seeing through: the place of a pixel in the rectangle round the
+    /// Avatar's picture.
+    #[inline(always)]
+    fn in_rect(&self, px: i32, py: i32) -> Option<usize> {
+        let (x0, y0, x1, y1) = self.rect;
+        (px >= x0 && px < x1 && py >= y0 && py < y1).then(|| ((py - y0) * (x1 - x0) + px - x0) as usize)
+    }
+
     /// Seeing through: something that may be cut away is at this pixel.
     fn note_cut(&mut self, px: i32, py: i32, d: f32) {
-        if let Some(p) = self.at(px, py) {
+        if let Some(p) = self.in_rect(px, py) {
             self.cut_depth[p] = self.cut_depth[p].max(d);
         }
     }
 
     /// A solid pixel, if nothing nearer is there.
+    #[inline(always)]
     fn plot(&mut self, px: i32, py: i32, d: f32, colour: u32, id: u32) {
         let Some(p) = self.at(px, py) else { return };
         if !self.cutting && id != self.av_id {
-            self.kept_depth[p] = self.kept_depth[p].max(d);
+            if let Some(q) = self.in_rect(px, py) {
+                self.kept_depth[q] = self.kept_depth[q].max(d);
+            }
         }
         if d > self.depth[p] {
             if self.ids[p] != id {
@@ -1023,7 +1050,7 @@ impl Band<'_> {
                     }
                 }
                 if id == self.av_id {
-                    if let Some(p) = self.at(px, py) {
+                    if let Some(p) = self.in_rect(px, py) {
                         self.av_depth[p] = self.av_depth[p].max(d);
                     }
                 }
@@ -1075,6 +1102,9 @@ fn in_hole((hx, hy, open): (f32, f32, f32), x: i32, y: i32) -> bool {
 /// lies below mirrored up into it (a bank of earth under a lawn, not
 /// streaks of the lawn's edge running down); open spaces (beyond the edge
 /// of the map) stay.
+/// The colour the sides never drawn get (per 100 of the brightness).
+const EARTH: (u32, u32, u32) = (118, 98, 72);
+
 fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
@@ -1094,8 +1124,14 @@ fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
                 continue;
             }
             let above = surf.pixels[((start - 1) * w + x) as usize];
-            // darker towards the top (under the overhang)
-            let shade = |c: u32, k: u32| ((c >> 16 & 0xFF) * k / 100) << 16 | ((c >> 8 & 0xFF) * k / 100) << 8 | ((c & 0xFF) * k / 100);
+            // darker towards the top (under the overhang); only the
+            // brightness of what is mirrored, in the colour of earth (the
+            // water and reeds below a river bank mirrored blue into it)
+            let shade = |c: u32, k: u32| {
+                let luma = (30 * (c >> 16 & 0xFF) + 59 * (c >> 8 & 0xFF) + 11 * (c & 0xFF)) / 100;
+                let ch = |earth: u32| (luma * earth / 100 * k / 100).min(255);
+                ch(EARTH.0) << 16 | ch(EARTH.1) << 8 | ch(EARTH.2)
+            };
             let len = y - start;
             for yy in start..y {
                 // the pixel as far below the hole as this one is above its foot
