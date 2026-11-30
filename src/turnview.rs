@@ -576,7 +576,8 @@ impl TurnView {
             let mixed = vec![0; pixels.len()];
             let cut_depth = vec![f32::MIN; pixels.len()];
             let av_depth = vec![f32::MIN; pixels.len()];
-            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, cut_depth, av_depth, av_id, colours: &pal.colors, xform: &pal.xform };
+            let kept_depth = vec![f32::MIN; pixels.len()];
+            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, cut_depth, av_depth, kept_depth, cutting: false, av_id, colours: &pal.colors, xform: &pal.xform };
             // Translucent things (the glow of a lamp on the floor) go over
             // what is drawn, once all the solid things are there.
             for pass_trans in [false, true] {
@@ -587,8 +588,10 @@ impl TurnView {
                     }
                 }
             }
+            // (only what the hole would bring to light: not where something
+            // that stays, a roof reaching back behind him, hides him too)
             let figure = band.av_depth.iter().filter(|&&d| d > f32::MIN);
-            let covered = band.av_depth.iter().zip(&band.cut_depth).filter(|&(&a, &c)| a > f32::MIN && c > a);
+            let covered = band.av_depth.iter().zip(&band.cut_depth).zip(&band.kept_depth).filter(|&((&a, &c), &k)| a > f32::MIN && c > a && k <= a);
             seen.fetch_add(figure.count(), std::sync::atomic::Ordering::Relaxed);
             hidden.fetch_add(covered.count(), std::sync::atomic::Ordering::Relaxed);
         });
@@ -892,6 +895,10 @@ struct Band<'a> {
     /// of the Avatar's figure (`av_id`), drawn or not.
     cut_depth: Vec<f32>,
     av_depth: Vec<f32>,
+    /// ... and of everything else solid (what stays when the hole opens);
+    /// whether the thing being drawn may be cut away.
+    kept_depth: Vec<f32>,
+    cutting: bool,
     av_id: u32,
     colours: &'a [u32; 256],
     xform: &'a [(u32, u32, u32, u32); 256],
@@ -913,6 +920,9 @@ impl Band<'_> {
     /// A solid pixel, if nothing nearer is there.
     fn plot(&mut self, px: i32, py: i32, d: f32, colour: u32, id: u32) {
         let Some(p) = self.at(px, py) else { return };
+        if !self.cutting && id != self.av_id {
+            self.kept_depth[p] = self.kept_depth[p].max(d);
+        }
         if d > self.depth[p] {
             if self.ids[p] != id {
                 self.behind[p] = self.ids[p];
@@ -954,6 +964,7 @@ impl Band<'_> {
             return;
         }
         let (cw, ch) = if slant { (3, 3) } else { (2, 3) };
+        self.cutting = cut;
         for &(ox, oy, od, colour) in cubes {
             let py = (ay + oy).floor() as i32 - 1;
             if py + ch <= self.y0 || py >= self.y1 {
@@ -991,6 +1002,7 @@ impl Band<'_> {
         if top_row + f.height <= self.y0 || top_row >= self.y1 {
             return;
         }
+        self.cutting = cut;
         // nothing above the ceiling (`top` over the foot)
         let first = foot.saturating_sub(top).saturating_sub(top_row).max(0);
         for row in (self.y0 - top_row).max(first)..(self.y1 - top_row).min(f.height) {
