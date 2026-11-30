@@ -409,10 +409,14 @@ impl TurnView {
             list.near = proj.ground(av.x - 16, av.y - 16) + 24.0;
             list.floor = av.z;
         }
+        let ceilings = ceilings(&drawn);
         for (index, it, info, model) in drawn {
             match model.as_ref() {
                 Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj),
-                _ => self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref()),
+                _ => {
+                    let top = ceilings.get(&index).map_or(i32::MAX, |&c| c - it.z);
+                    self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref(), top)
+                }
             }
         }
         if crate::debug::env().trace {
@@ -469,7 +473,7 @@ impl TurnView {
     /// Adds an upright thing (a person, a tree, a lamp) to the draw list:
     /// people turn with the view, everything else is mirrored every other
     /// quarter turn.
-    fn add_board(&mut self, list: &mut DrawList, shapes: &mut Shapes, scene: &Scene, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, model: Option<&Model>) {
+    fn add_board(&mut self, list: &mut DrawList, shapes: &mut Shapes, scene: &Scene, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, model: Option<&Model>, top: i32) {
         let id = index as u32 + 1;
         let flipped = it.flags & FLG_FLIPPED != 0;
         let (frame, mirror) = if it.is_actor() {
@@ -511,13 +515,13 @@ impl TurnView {
         }
         list.boards.push((shape, frame as usize));
         let cut = list.cut_away(it, info, proj);
-        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, bias: 0.0, id, trans: info.translucent, cut });
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent, cut });
         // the weapon in the Avatar's hand, just in front of him
         if let Some((_, oshape, oframe, odx, ody)) = scene.overlay.filter(|o| o.0 == index) {
             if let Some(os) = shapes.get(oshape) {
                 if os.frames.get(oframe as usize).is_some() {
                     list.boards.push((os, oframe as usize));
-                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, bias: 1.0, id, trans: false, cut: false });
+                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, top, bias: 1.0, id, trans: false, cut: false });
                 }
             }
         }
@@ -546,7 +550,7 @@ impl TurnView {
                 for job in jobs.iter().filter(|j| j.translucent() == pass_trans) {
                     match *job {
                         Job::Cubes { slot, ax, ay, ad, id, trans, cut } => band.cubes(&cubes[slot], spans[slot], (ax, ay, ad), id, trans, slant, cut.then_some(hole).flatten()),
-                        Job::Board { pic, ox, oy, mirror, base, foot, bias, id, trans, cut } => band.board(frames[pic], (ox, oy), mirror, base, foot, bias, id, trans, cut.then_some(hole).flatten()),
+                        Job::Board { pic, ox, oy, mirror, base, foot, top, bias, id, trans, cut } => band.board(frames[pic], (ox, oy), mirror, base, foot, top, bias, id, trans, cut.then_some(hole).flatten()),
                     }
                 }
             }
@@ -755,7 +759,7 @@ enum Job {
     /// in the view and its depth.
     Cubes { slot: usize, ax: f32, ay: f32, ad: f32, id: u32, trans: bool, cut: bool },
     /// An upright picture (`pic` in `DrawList::boards`).
-    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, bias: f32, id: u32, trans: bool, cut: bool },
+    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool, cut: bool },
 }
 
 impl Job {
@@ -929,13 +933,15 @@ impl Band<'_> {
     }
 
     /// An upright picture with its anchor at `(ox, oy)`.
-    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, bias: f32, id: u32, trans: bool, hole: Option<(f32, f32)>) {
-        let top = oy - f.yoff;
-        if top + f.height <= self.y0 || top >= self.y1 {
+    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool, hole: Option<(f32, f32)>) {
+        let top_row = oy - f.yoff;
+        if top_row + f.height <= self.y0 || top_row >= self.y1 {
             return;
         }
-        for row in (self.y0 - top).max(0)..(self.y1 - top).min(f.height) {
-            let py = top + row;
+        // nothing above the ceiling (`top` over the foot)
+        let first = foot.saturating_sub(top).saturating_sub(top_row).max(0);
+        for row in (self.y0 - top_row).max(first)..(self.y1 - top_row).min(f.height) {
+            let py = top_row + row;
             // higher up on the board is higher up in the world; what
             // reaches below the box (a lantern's post) stands in front
             let d = base + 8.0 * (foot - py).abs() as f32 + bias;
@@ -956,6 +962,30 @@ impl Band<'_> {
             }
         }
     }
+}
+
+/// People under a floor or roof (a soldier in the hall below the palace
+/// roof): the lowest one above each, by index. Their pictures reach
+/// higher than their box (a halberd); in the original the roof is drawn
+/// over them, turned that part would stick out through it.
+fn ceilings(drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<usize, i32> {
+    let mut found = HashMap::default();
+    for (index, it, info, _) in drawn.iter().filter(|d| d.1.is_actor()) {
+        let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        let (mx, my) = (it.x - xd / 2, it.y - yd / 2);
+        let above = drawn.iter().filter(|(_, o, oi, m)| {
+            let (oxd, oyd, _) = oi.footpad(o.flags & FLG_FLIPPED != 0);
+            matches!(m.as_deref(), Some(Model::Cubes(..)))
+                && !oi.translucent
+                && o.z >= it.z + zd
+                && (o.x - oxd..o.x).contains(&mx)
+                && (o.y - oyd..o.y).contains(&my)
+        });
+        if let Some(z) = above.map(|d| d.1.z).min() {
+            found.insert(*index, z);
+        }
+    }
+    found
 }
 
 /// Is a pixel cut away by the hole round the Avatar at `(hx, hy)`? In
