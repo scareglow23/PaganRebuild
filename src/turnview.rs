@@ -507,7 +507,9 @@ impl TurnView {
         if crate::debug::env().trace {
             eprintln!("seeing through: {hidden} of {seen} pixels of the Avatar hidden ({blocked} hidden anyway), hole {:.2}", self.hole_open);
         }
-        fill_gaps(surf, &self.ids);
+        // (people are not mirrored into the gaps)
+        let person = |id: u32| scene.items.get(id as usize - 1).is_some_and(|it| it.is_actor());
+        fill_gaps(surf, &self.ids, &person);
         list.painted
     }
 
@@ -1605,7 +1607,7 @@ fn side_tint(surf: &Surface, ids: &[u32], x: i32, start: i32) -> (u32, u32, u32)
     (t(r), t(g), t(b))
 }
 
-fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
+fn fill_gaps(surf: &mut Surface, ids: &[u32], person: &dyn Fn(u32) -> bool) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
     for x in 0..w {
@@ -1637,10 +1639,23 @@ fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
                 ch(tint.0) << 16 | ch(tint.1) << 8 | ch(tint.2)
             };
             let len = y - start;
+            // (where a person stands below, the ground beside him is
+            // mirrored: the Avatar looked out of the wall as from a mirror)
+            let beside = |pixels: &[u32], row: i32| -> Option<u32> {
+                (1..48).flat_map(|d| [x - d, x + d]).filter(|&xx| xx >= 0 && xx < w).find_map(|xx| {
+                    let id = ids[(row * w + xx) as usize];
+                    (id != 0 && !person(id)).then(|| pixels[(row * w + xx) as usize])
+                })
+            };
             for yy in start..y {
                 // the pixel as far below the hole as this one is above its foot
                 let mirror = y + (y - 1 - yy);
-                let source = if mirror < h && ids[(mirror * w + x) as usize] != 0 { surf.pixels[(mirror * w + x) as usize] } else { above };
+                let id = if mirror < h { ids[(mirror * w + x) as usize] } else { 0 };
+                let source = match id {
+                    0 => above,
+                    id if person(id) => beside(&surf.pixels, mirror).unwrap_or(above),
+                    _ => surf.pixels[(mirror * w + x) as usize],
+                };
                 let k = 40 + 25 * (yy - start) as u32 / len.max(1) as u32;
                 surf.pixels[(yy * w + x) as usize] = shade(source, k);
             }
