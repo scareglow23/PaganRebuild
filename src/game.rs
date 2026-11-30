@@ -1261,10 +1261,10 @@ impl Game {
             crate::shadows::apply(surf, pixel_ids, &self.view.painted, map, infos, shapes, crate::shadows::Sun::at(hour));
         }
         if let Some(lights) = &lights {
-            // what is at each pixel (only known for the view as in the
-            // original): what gives the light keeps its own colours, how
-            // high things stand
-            let ids: &[u32] = if angle == 0.0 { pixel_ids } else { &[] };
+            // what is at each pixel: what gives the light keeps its own
+            // colours, how high things stand (turned too: else the lamps
+            // of the hall below shone through the palace roof)
+            let ids: &[u32] = if angle == 0.0 { pixel_ids } else { turn.ids() };
             // what is in a room under a roof (for the general light of the
             // rooms), only under the open sky
             let rooms = if angle == 0.0 && sky { crate::lighting::rooms(&self.view.painted, map, *cur_map, infos, rooms_seen) } else { Vec::new() };
