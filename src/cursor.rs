@@ -128,7 +128,7 @@ impl Game {
     /// Direction (0 up, then clockwise) and length (0 short .. 2 long) of
     /// the pointer at `at`, seen from the Avatar. As the original (after
     /// ScummVM's Mouse::getMouseDirectionScreen / getMouseLength): the
-    /// reference point lies a little below where the Avatar stands, up and
+    /// reference point lies at the Avatar's feet (`pointer_origin`), up and
     /// down count double (the view is flattened), and the lengths change
     /// at 30 and 100 of 320 pixels across, 30 and 100 of 320 up and down
     /// of the original's 200 high screen; here measured by the view's
@@ -152,10 +152,6 @@ impl Game {
         (dir, length)
     }
 
-    /// The point on screen the pointer's direction is seen from: a little
-    /// below where the Avatar stands (see `pointer_direction`). Walking
-    /// towards the pointer goes from here too, so that he goes the way
-    /// the arrow points (as in the original, where both are one).
     /// The way from the Avatar to the pointer at `at` on the screen, in
     /// eighths (0 up, clockwise), as its arrow shows it and as walking
     /// towards it goes. Close to the border of two eighths the way shown
@@ -181,10 +177,18 @@ impl Game {
         dir
     }
 
+    /// The point on screen the pointer's direction is seen from (see
+    /// `pointer_direction`). Walking towards the pointer goes from here
+    /// too, so that he goes the way the arrow points (as in the original,
+    /// where both are one). In the original the arrow turns round his
+    /// feet: right beside them it points straight to the side, right under
+    /// them straight down (screenshots of the original). (Pixels of the
+    /// view are pixels of the original pictures, whatever the size of the
+    /// view; taken 14 below the feet and grown with the view, the arrow
+    /// turned round a point under him.)
     pub fn pointer_origin(&self) -> (f32, f32) {
         let av = self.avatar();
-        let h = self.view.size.1.max(1) as f32;
         let (ax, ay) = self.to_screen(av.x, av.y, av.z);
-        (ax as f32, ay as f32 + h * 14.0 / 200.0)
+        (ax as f32, ay as f32)
     }
 }
