@@ -401,29 +401,6 @@ impl TurnView {
         Some((f + 2 * quarter).rem_euclid(8) as u32)
     }
 
-    /// Works out the models of a few items around the view ahead of time,
-    /// so that the first turn does not stall. Returns how many were made.
-    pub fn prepare(&mut self, items: &[Item], infos: &[ShapeInfo], shapes: &mut Shapes, cam: (i32, i32, i32), budget: std::time::Duration) -> usize {
-        let start = std::time::Instant::now();
-        let mut made = 0;
-        for it in items {
-            if made > 0 && start.elapsed() >= budget {
-                break;
-            }
-            if !it.in_world() || it.is_actor() || (it.x - cam.0).abs() > 2048 || (it.y - cam.1).abs() > 2048 {
-                continue;
-            }
-            let flipped = it.flags & FLG_FLIPPED != 0;
-            if self.models.contains_key(&(it.shape, it.frame, flipped)) {
-                continue;
-            }
-            let Some(info) = infos.get(it.shape as usize) else { continue };
-            self.model(shapes, info, it.shape, it.frame, flipped);
-            made += 1;
-        }
-        made
-    }
-
     /// Draws the world turned by `xf.angle`. Returns what was drawn.
     pub fn render(&mut self, surf: &mut Surface, xf: &Xform, scene: &Scene, shapes: &mut Shapes) -> Vec<Painted> {
         let (w, h) = (surf.width, surf.height);
@@ -1600,6 +1577,29 @@ fn black_between(f: &Frame) -> bool {
 /// The colour the sides never drawn get (per 100 of the brightness).
 const EARTH: (u32, u32, u32) = (118, 98, 72);
 
+/// The colour (per 100 of the brightness, as `EARTH`) of the side never
+/// drawn below row `start` of column `x`: that of the few pixels above
+/// it, or earth where they are green (grass on a bank).
+fn side_tint(surf: &Surface, ids: &[u32], x: i32, start: i32) -> (u32, u32, u32) {
+    let w = surf.width;
+    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+    for yy in (start - 4).max(0)..start {
+        let i = (yy * w + x) as usize;
+        if ids[i] != 0 {
+            let c = surf.pixels[i];
+            r += c >> 16 & 0xFF;
+            g += c >> 8 & 0xFF;
+            b += c & 0xFF;
+        }
+    }
+    let luma = (30 * r + 59 * g + 11 * b) / 100;
+    if luma == 0 || (g * 10 > r * 11 && g * 10 > b * 11) {
+        return EARTH;
+    }
+    let t = |c: u32| (c * 100 / luma).min(160);
+    (t(r), t(g), t(b))
+}
+
 fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
@@ -1619,13 +1619,17 @@ fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
                 continue;
             }
             let above = surf.pixels[((start - 1) * w + x) as usize];
+            // the colour of the side: that of the thing above it (the top
+            // of a wall in a dungeon is stone, its side too) - under grass
+            // earth (a river bank)
+            let tint = side_tint(surf, ids, x, start);
             // darker towards the top (under the overhang); only the
-            // brightness of what is mirrored, in the colour of earth (the
-            // water and reeds below a river bank mirrored blue into it)
+            // brightness of what is mirrored, in that colour (the water
+            // and reeds below a river bank mirrored blue into it)
             let shade = |c: u32, k: u32| {
                 let luma = (30 * (c >> 16 & 0xFF) + 59 * (c >> 8 & 0xFF) + 11 * (c & 0xFF)) / 100;
-                let ch = |earth: u32| (luma * earth / 100 * k / 100).min(255);
-                ch(EARTH.0) << 16 | ch(EARTH.1) << 8 | ch(EARTH.2)
+                let ch = |t: u32| (luma * t / 100 * k / 100).min(255);
+                ch(tint.0) << 16 | ch(tint.1) << 8 | ch(tint.2)
             };
             let len = y - start;
             for yy in start..y {

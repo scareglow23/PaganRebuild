@@ -1227,12 +1227,8 @@ impl Game {
         }
         let cam = Camera { x: cx, y: cy, z: cz };
         self.view.painted = if angle == 0.0 {
-            if self.options.turn_view {
-                // get the turned models of the surroundings ready, a few per picture
-                // (by time: after a map change every model is new, and 30
-                // of them at once made the first pictures there stumble)
-                turn.prepare(&map.items, infos, shapes, (cx, cy, cz), std::time::Duration::from_millis(2));
-            }
+            // (the turned models are made only when the view turns: the
+            // plain view pays nothing for them, the first turn may stumble)
             let overlay = overlay.and_then(|(shape, frame, dx, dy)| Some(view::Overlay { index: av_index?, shape, frame, dx, dy }));
             view::render(surf, &cam, &map.items, infos, shapes, pal, opts, overlay.as_ref(), pixel_ids)
         } else {
