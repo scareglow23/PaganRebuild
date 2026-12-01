@@ -295,7 +295,17 @@ impl TurnView {
             return Some(m.clone());
         }
         let s = shapes.get(shape)?;
-        let f = &s.frames[stand_in(&s, frame as usize, info)?];
+        let m = Rc::new(build_model(&s, info, shape, frame, flipped)?);
+        self.models.insert(key, m.clone());
+        Some(m)
+    }
+}
+
+/// The model of a shape's frame (see `TurnView::model`): plain data, so
+/// that many are built at once on all cores.
+fn build_model(s: &Shape, info: &ShapeInfo, shape: u32, frame: u32, flipped: bool) -> Option<Model> {
+    {
+        let f = &s.frames[stand_in(s, frame as usize, info)?];
         let (xd, yd, zd) = info.footpad(flipped);
         // The ground pictures leave their edges out (the next tile covers
         // them): there the nearest drawn pixel is used.
@@ -325,10 +335,11 @@ impl TurnView {
         } else {
             upright_model(f, flipped, xd, yd)
         };
-        let m = Rc::new(model);
-        self.models.insert(key, m.clone());
-        Some(m)
+        Some(model)
     }
+}
+
+impl TurnView {
 
     /// Whether the frames of a shape are one thing seen from eight
     /// directions, one after the other (chairs): eight frames, where each
@@ -437,13 +448,14 @@ impl TurnView {
                 continue;
             }
             match model.as_ref() {
-                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj, &mut self.placed),
+                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, &proj, &self.placed),
                 _ => {
                     let top = ceilings.get(&index).map_or(i32::MAX, |&c| c - it.z);
                     self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref(), top)
                 }
             }
         }
+        list.place_pending(scene.pal, &proj, &mut self.placed);
         if crate::debug::env().trace {
             let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].0.len(), _ => 0 }).sum();
             eprintln!("turned picture: {} items, {cubes} cubes, {} models cached", list.painted.len(), self.models.len());
@@ -463,7 +475,9 @@ impl TurnView {
     fn visible(&mut self, proj: &Projection, scene: &Scene, shapes: &mut Shapes, (w, h): (i32, i32)) -> Vec<(usize, Item, ShapeInfo, Option<Rc<Model>>)> {
         let (cx, cy, _) = proj.xf.cam;
         let reach = 2 * w + 4 * h + 2048;
-        let mut drawn = Vec::new();
+        let mut near = Vec::new();
+        let mut missing: Vec<((u32, u32, bool), ShapeInfo)> = Vec::new();
+        let mut asked = crate::hash::HashSet::default();
         for (index, it) in scene.items.iter().enumerate() {
             if !it.in_world() || (scene.hide != 0 && it.id == scene.hide) || (it.x - cx).abs() > reach || (it.y - cy).abs() > reach {
                 continue;
@@ -475,6 +489,26 @@ impl TurnView {
             if scene.z_limit.is_some_and(|limit| it.z >= limit && !info.draw) {
                 continue;
             }
+            let key = (it.shape, it.frame, it.flags & FLG_FLIPPED != 0);
+            if !it.is_actor() && !self.models.contains_key(&key) && asked.insert(key) {
+                missing.push((key, info));
+            }
+            near.push((index, it, info));
+        }
+        // the models not made yet (the first turned picture at a place
+        // needs hundreds): built side by side on all cores
+        if !missing.is_empty() {
+            let loaded: Vec<_> = missing.into_iter().filter_map(|(key, info)| shapes.get(key.0).map(|s| (key, info, s))).collect();
+            let work: Vec<_> = loaded.iter().map(|(key, info, s)| (&**s, *info, *key)).collect();
+            let built = crate::pool::map(work, |(s, info, (shape, frame, flipped))| build_model(s, &info, shape, frame, flipped));
+            for ((key, ..), model) in loaded.iter().zip(built) {
+                if let Some(model) = model {
+                    self.models.insert(*key, Rc::new(model));
+                }
+            }
+        }
+        let mut drawn = Vec::new();
+        for (index, it, info) in near {
             let flipped = it.flags & FLG_FLIPPED != 0;
             let model = if it.is_actor() {
                 None
@@ -906,15 +940,57 @@ struct DrawList {
     cubes: Vec<PlacedCubes>,
     /// ... and which model is where in these lists.
     slots: HashMap<*const Model, usize>,
+    /// The models whose cubes are still to be put on screen: their slot,
+    /// the model, translucent or not.
+    pending: Vec<(usize, Rc<Model>, bool)>,
     /// The pictures of the upright things: shape and frame.
     boards: Vec<(Rc<Shape>, usize)>,
     painted: Vec<Painted>,
 }
 
 impl DrawList {
+    /// Puts the cubes of the models met for the first time at this angle
+    /// on screen, side by side on all cores (while the view turns, every
+    /// picture has a new angle), and keeps them for the next picture.
+    fn place_pending(&mut self, pal: &Palette, proj: &Projection, kept: &mut Placed) {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return;
+        }
+        // by rows: each band of the picture finds its own at once (not
+        // while the view turns: kept only for one picture then)
+        let sorted = (proj.xf.angle / 90.0).fract().abs() <= 0.01;
+        let work: Vec<(&[Cube], bool)> = pending.iter().map(|(_, m, trans)| (if let Model::Cubes(c) = &**m { &c[..] } else { &[][..] }, *trans)).collect();
+        let done = crate::pool::map(work, |(cubes, trans)| {
+            let mut placed: Vec<_> = cubes
+                .iter()
+                .map(|q| {
+                    let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
+                    let colour = if trans { q.colour as u32 } else { pal.colors[q.colour as usize] };
+                    (sx, sy, d, colour)
+                })
+                .collect();
+            if sorted {
+                placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+            }
+            let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+            let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+            // (also the columns they reach, and the nearest)
+            let left = placed.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+            let right = placed.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+            let nearest = placed.iter().map(|p| p.2).fold(f32::MIN, f32::max);
+            (placed, (lo - 2.0, hi + 4.0), (left - 2.0, right + 4.0, nearest), sorted)
+        });
+        for ((slot, model, trans), p) in pending.into_iter().zip(done) {
+            let p: PlacedCubes = std::sync::Arc::new(p);
+            kept.models.insert((Rc::as_ptr(&model), trans), (model, p.clone()));
+            self.cubes[slot] = p;
+        }
+    }
+
     /// Adds an item drawn as cubes; the cubes of a model are put on
     /// screen once for all items using it.
-    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, pal: &Palette, proj: &Projection, kept: &mut Placed) {
+    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, proj: &Projection, kept: &Placed) {
         let Model::Cubes(cubes) = &**model else { return };
         let key = Rc::as_ptr(model);
         let slot = match self.slots.get(&key) {
@@ -923,30 +999,10 @@ impl DrawList {
                 let placed = match kept.models.get(&(key, info.translucent)) {
                     Some((_, p)) => p.clone(),
                     None => {
-                        let mut placed: Vec<_> = cubes
-                            .iter()
-                            .map(|q| {
-                                let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
-                                let colour = if info.translucent { q.colour as u32 } else { pal.colors[q.colour as usize] };
-                                (sx, sy, d, colour)
-                            })
-                            .collect();
-                        // by rows: each band of the picture finds its own at
-                        // once (not while the view turns: kept only for
-                        // one picture then)
-                        let sorted = (proj.xf.angle / 90.0).fract().abs() <= 0.01;
-                        if sorted {
-                            placed.sort_by(|a, b| a.1.total_cmp(&b.1));
-                        }
-                        let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-                        let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
-                        // (also the columns they reach, and the nearest)
-                        let left = placed.iter().map(|p| p.0).fold(f32::MAX, f32::min);
-                        let right = placed.iter().map(|p| p.0).fold(f32::MIN, f32::max);
-                        let nearest = placed.iter().map(|p| p.2).fold(f32::MIN, f32::max);
-                        let p: PlacedCubes = std::sync::Arc::new((placed, (lo - 2.0, hi + 4.0), (left - 2.0, right + 4.0, nearest), sorted));
-                        kept.models.insert((key, info.translucent), (model.clone(), p.clone()));
-                        p
+                        // put on screen later, all at once (`place_pending`)
+                        self.pending.push((self.cubes.len(), model.clone(), info.translucent));
+                        let _ = cubes;
+                        std::sync::Arc::new((Vec::new(), (0.0, 0.0), (0.0, 0.0, 0.0), true))
                     }
                 };
                 self.cubes.push(placed);
