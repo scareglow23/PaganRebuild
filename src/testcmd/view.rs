@@ -1147,7 +1147,7 @@ fn cmd_modelsheet(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions,
     let person = |it: &crate::map::Item, _q: i32| (it.frame, it.flags & crate::map::FLG_FLIPPED != 0);
     for angle in [0.01f32, 90.0, 180.0, 270.0] {
         let xf = crate::turnview::Xform { cam, angle, size: (SIZE, SIZE) };
-        let scene = crate::turnview::Scene { items: &items, infos: &data.infos, pal: &data.pal, z_limit: None, show_editor_items: true, hide: 0, person_frame: &person, overlay: None };
+        let scene = crate::turnview::Scene { items: &items, infos: &data.infos, pal: &data.pal, z_limit: None, show_editor_items: true, hide: 0, person_frame: &person, overlay: None, plain_floor: false };
         turn.forget_models();
         turn.render(&mut one, &xf, &scene, &mut data.shapes);
         pics.push(one.pixels.clone());

@@ -202,6 +202,10 @@ pub struct Scene<'a> {
     pub person_frame: &'a dyn Fn(&Item, i32) -> (u32, bool),
     /// The weapon in the Avatar's hand: (item index, shape, frame, dx, dy).
     pub overlay: Option<(usize, u32, u32, i32, i32)>,
+    /// With the lighting on: light and shadow painted into the pictures
+    /// are left out, as in the view as in the original (see
+    /// `view::ViewOptions::plain_floor`).
+    pub plain_floor: bool,
 }
 
 impl TurnView {
@@ -489,6 +493,15 @@ impl TurnView {
             if scene.z_limit.is_some_and(|limit| it.z >= limit && !info.draw) {
                 continue;
             }
+            // (the lamps light the ground themselves: no painted pools of
+            // light, the floor slabs plain)
+            if scene.plain_floor && it.shape == crate::view::PAINTED_LAMP_LIGHT {
+                continue;
+            }
+            let mut it = *it;
+            if scene.plain_floor {
+                it.frame = crate::view::plain_floor_frame(it.shape, it.frame);
+            }
             let key = (it.shape, it.frame, it.flags & FLG_FLIPPED != 0);
             if !it.is_actor() && !self.models.contains_key(&key) && asked.insert(key) {
                 missing.push((key, info));
@@ -526,7 +539,7 @@ impl TurnView {
             if ax < -margin || ax > w as f32 + margin || ay < -margin || ay > h as f32 + margin {
                 continue;
             }
-            drawn.push((index, *it, info, model));
+            drawn.push((index, it, info, model));
         }
         drawn
     }
