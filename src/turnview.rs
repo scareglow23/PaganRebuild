@@ -34,21 +34,6 @@ const MIN_COVER: f32 = 0.9;
 const MIN_FILL: f32 = 0.85;
 /// How long a quarter turn takes.
 const TURN_TIME: Duration = Duration::from_millis(450);
-/// Seeing through: what stands high in front of the Avatar (a wall, a
-/// rock face; turned, the sides the original showed from behind come to
-/// the front) leaves a round hole of this radius (pixels) around him; in
-/// the outer part of it every other pixel (a soft edge).
-const HOLE: f32 = 52.0;
-const HOLE_SOFT: f32 = 38.0;
-/// The hole only opens while this share of the Avatar's figure is hidden
-/// by what it would cut away (not round him wherever he walks past a
-/// building), and closes again below the second share.
-const HOLE_OPEN: f32 = 0.3;
-const HOLE_CLOSE: f32 = 0.15;
-/// How much the hole opens or closes per picture (softly, in about a
-/// fifth of a second).
-const HOLE_STEP: f32 = 0.08;
-
 /// A cube of an item, relative to the item's position (the far corner of
 /// its box, at its bottom).
 #[derive(Clone, Copy)]
@@ -179,10 +164,6 @@ pub struct TurnView {
     ids: Vec<u32>,
     behind: Vec<u32>,
     width: i32,
-    /// Seeing through: how far the hole round the Avatar is open (0..=1),
-    /// and whether it is opening.
-    hole_open: f32,
-    hole_wanted: bool,
     /// Sloped roofs made whole (see `roofs`), by their pieces; and per
     /// shape and frame whether it is a piece of one.
     roof_models: HashMap<u64, Rc<Model>>,
@@ -221,14 +202,6 @@ pub struct Scene<'a> {
     pub person_frame: &'a dyn Fn(&Item, i32) -> (u32, bool),
     /// The weapon in the Avatar's hand: (item index, shape, frame, dx, dy).
     pub overlay: Option<(usize, u32, u32, i32, i32)>,
-    /// Seeing through to the Avatar (his item index): what stands high
-    /// in front of him is cut away round him.
-    pub see_through: Option<usize>,
-    /// The Avatar's outline is shown where he is hidden (option): then
-    /// the landscape is not cut away (see `DrawList::ground`).
-    pub outline: bool,
-    /// He is under the open sky (not in a cave, dungeon or cellar).
-    pub sky: bool,
 }
 
 impl TurnView {
@@ -431,34 +404,10 @@ impl TurnView {
         if self.placed.key != placed_key || self.placed.models.len() > 3000 {
             self.placed = Placed { key: placed_key, models: HashMap::default() };
         }
-        // In caves and dungeons what stands in front of him is the rock
-        // itself: a round hole in it looked wrong; the outline shows him.
-        let see_through = scene.see_through.filter(|_| scene.sky || !scene.outline);
-        if let Some(av) = see_through.and_then(|i| scene.items.get(i)).filter(|av| av.in_world()) {
-            let (ax, ay, _) = proj.point(av.x, av.y, av.z);
-            // (the middle of the body; a little nearer than his middle on
-            // the ground, so that what stands right at his front edge stays)
-            list.hole = Some((ax, ay - 20.0));
-            list.near = proj.ground(av.x - 16, av.y - 16) + 24.0;
-            list.floor = av.z;
-            for (index, it, info, _) in drawn.iter().filter(|_| scene.outline) {
-                let zd = info.footpad(it.flags & FLG_FLIPPED != 0).2;
-                if info.land && !info.roof && zd <= 8 && it.z + zd > av.z + 32 && !self.over_room(scene, it, info) {
-                    list.ground.insert(*index);
-                }
-            }
-        }
         let ceilings = ceilings(&drawn);
         let roofs = self.roofs(scene, &drawn, shapes, (w, h));
-        // the tops of the trees hang on their trunks; with the outline on,
-        // the trees are not cut away round the Avatar (he shows through)
+        // the tops of the trees hang on their trunks
         let crowns = tree_tops(shapes, &drawn);
-        if scene.outline {
-            for (&crown, &(trunk, ..)) in &crowns {
-                list.ground.insert(crown);
-                list.ground.insert(trunk);
-            }
-        }
         // Floor blocks side by side: the sides they lie against each other
         // with are never seen (about half the cubes of the floor).
         let slab = |it: &Item, info: &ShapeInfo, model: &Option<Rc<Model>>| {
@@ -497,29 +446,12 @@ impl TurnView {
         }
         if crate::debug::env().trace {
             let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].0.len(), _ => 0 }).sum();
-            let cut = list.jobs.iter().filter(|j| matches!(j, Job::Cubes { cut: true, .. })).count();
-            eprintln!("turned picture: {} items, {cubes} cubes, {} models cached, {cut} cut away round {:?}", list.painted.len(), self.models.len(), list.hole);
+            eprintln!("turned picture: {} items, {cubes} cubes, {} models cached", list.painted.len(), self.models.len());
         }
 
-        // 3. drawn in bands of rows, one per processor core; the hole as
-        // far as it is open
-        let av_id = scene.see_through.map_or(0, |i| i as u32 + 1);
-        let hole = list.hole.filter(|_| self.hole_open > 0.0).map(|(x, y)| (x, y, self.hole_open));
-        let (seen, hidden, blocked) = self.paint_bands(surf, &list, scene.pal, slant, hole, av_id);
-        // open the hole while enough of the Avatar is hidden by what it cuts
-        // away, close it when he is in sight anyway - or when more of him
-        // stays hidden in it than it brings to light (behind the raised
-        // ground of the palace: his outline shows him there)
-        let share = if seen > 0 { hidden as f32 / seen as f32 } else { 0.0 };
-        if list.hole.is_none() || share < HOLE_CLOSE || blocked > hidden {
-            self.hole_wanted = false;
-        } else if share >= HOLE_OPEN {
-            self.hole_wanted = true;
-        }
-        self.hole_open = (self.hole_open + if self.hole_wanted { HOLE_STEP } else { -HOLE_STEP }).clamp(0.0, 1.0);
-        if crate::debug::env().trace {
-            eprintln!("seeing through: {hidden} of {seen} pixels of the Avatar hidden ({blocked} hidden anyway), hole {:.2}", self.hole_open);
-        }
+        // 3. drawn in bands of rows, one per processor core (where the
+        // Avatar is hidden, his outline shows him: see silhouette.rs)
+        self.paint_bands(surf, &list, scene.pal, slant);
         // (people are not mirrored into the gaps)
         let person = |id: u32| scene.items.get(id as usize - 1).is_some_and(|it| it.is_actor());
         fill_gaps(surf, &self.ids, &person);
@@ -606,20 +538,14 @@ impl TurnView {
         let foot = fy.round() as i32;
         let Some(shape) = shapes.get(it.shape) else { return };
         let Some(pic) = stand_in(&shape, frame as usize, info) else { return };
-        if scene.see_through == Some(index) {
-            let f = &shape.frames[pic];
-            let x0 = if mirror { ox + f.xoff - f.width } else { ox - f.xoff };
-            list.av_rect = Some((x0, oy - f.yoff, x0 + f.width, oy - f.yoff + f.height));
-        }
         list.boards.push((shape, pic));
-        let cut = list.cut_away(index, it, info, proj);
-        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent, cut });
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent });
         // the weapon in the Avatar's hand, just in front of him
         if let Some((_, oshape, oframe, odx, ody)) = scene.overlay.filter(|o| o.0 == index) {
             if let Some(os) = shapes.get(oshape) {
                 if os.frames.get(oframe as usize).is_some() {
                     list.boards.push((os, oframe as usize));
-                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, top, bias: 1.0, id, trans: false, cut: false });
+                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, top, bias: 1.0, id, trans: false });
                 }
             }
         }
@@ -627,10 +553,7 @@ impl TurnView {
     }
 
     /// Carries out the draw list, in bands of rows drawn side by side.
-    /// Returns how many pixels of the Avatar's figure (`av_id`) there are
-    /// and how many of them things cut away for seeing through stand in
-    /// front of (whether the hole is open or not).
-    fn paint_bands(&mut self, surf: &mut Surface, list: &DrawList, pal: &Palette, slant: bool, hole: Option<(f32, f32, f32)>, av_id: u32) -> (usize, usize, usize) {
+    fn paint_bands(&mut self, surf: &mut Surface, list: &DrawList, pal: &Palette, slant: bool) {
         let (w, h) = (surf.width, surf.height);
         let frames: Vec<&Frame> = list.boards.iter().map(|(s, f)| &s.frames[*f]).collect();
         let cores = crate::pool::cores() as i32;
@@ -640,9 +563,6 @@ impl TurnView {
         let (frames, jobs, cubes) = (&frames, &list.jobs[..], &list.cubes[..]);
         let Self { depth, ids, behind, .. } = self;
         let parts: Vec<_> = surf.pixels.chunks_mut(chunk).zip(depth.chunks_mut(chunk)).zip(ids.chunks_mut(chunk)).zip(behind.chunks_mut(chunk)).collect();
-        let (seen, hidden, blocked) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-        // (measured only where his picture is, and only if anything may be
-        // cut away at all: every pixel drawn would pass by it)
         // the solid things nearest first: then much of what lies behind is
         // found hidden as a whole and left out (floors under a roof)
         let all: Vec<usize> = (0..jobs.len()).collect();
@@ -652,49 +572,32 @@ impl TurnView {
             Job::Board { base, .. } => base + 10_000.0,
         };
         near_first.sort_by(|&a, &b| near(&jobs[b]).total_cmp(&near(&jobs[a])));
-        let any_cut = jobs.iter().any(|j| matches!(j, Job::Cubes { cut: true, .. } | Job::Board { cut: true, .. }));
-        let rect = list.av_rect.filter(|_| any_cut && av_id != 0);
         crate::pool::each(parts, |b, (((pixels, depth), ids), behind)| {
             let y0 = b as i32 * band;
             let y1 = (y0 + band).min(h);
             let mixed = vec![0; pixels.len()];
-            let rect = rect.map(|(x0, ry0, x1, ry1)| (x0.max(0), ry0.max(y0), x1.min(w), ry1.min(y1))).filter(|r| r.0 < r.2 && r.1 < r.3).unwrap_or((0, 0, 0, 0));
-            let area = ((rect.2 - rect.0) * (rect.3 - rect.1)) as usize;
-            let (cut_depth, av_depth, kept_depth) = (vec![f32::MIN; area], vec![f32::MIN; area], vec![f32::MIN; area]);
-            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, rect, cut_depth, av_depth, kept_depth, cutting: false, av_id, colours: &pal.colors, xform: &pal.xform };
+            let mut band = Band { y0, y1, w, pixels, depth, ids, behind, mixed, colours: &pal.colors, xform: &pal.xform };
             // Translucent things (the glow of a lamp on the floor) go over
             // what is drawn, once all the solid things are there.
             for pass_trans in [false, true] {
                 let order: &[usize] = if pass_trans { &all } else { &near_first };
                 for job in order.iter().map(|&i| &jobs[i]).filter(|j| j.translucent() == pass_trans) {
                     match *job {
-                        Job::Cubes { slot, ax, ay, ad, id, trans, cut } => {
+                        Job::Cubes { slot, ax, ay, ad, id, trans } => {
                             // all of it behind what is already there: left out
-                            // (not where the Avatar is: there it counts for
-                            // seeing through, hidden or not)
                             let (left, right, nearest) = cubes[slot].2;
                             let (lo, hi) = cubes[slot].1;
                             let area = (ax + left, ay + lo, ax + right, ay + hi);
-                            if !trans && !cut && !band.near_avatar(area) && band.hidden(area, ad + nearest) {
+                            if !trans && band.hidden(area, ad + nearest) {
                                 continue;
                             }
-                            band.cubes(&cubes[slot].0, cubes[slot].3, cubes[slot].1, (ax, ay, ad), id, trans, slant, cut, hole)
+                            band.cubes(&cubes[slot].0, cubes[slot].3, cubes[slot].1, (ax, ay, ad), id, trans, slant)
                         }
-                        Job::Board { pic, ox, oy, mirror, base, foot, top, bias, id, trans, cut } => band.board(frames[pic], (ox, oy), mirror, base, foot, top, bias, id, trans, cut, hole),
+                        Job::Board { pic, ox, oy, mirror, base, foot, top, bias, id, trans } => band.board(frames[pic], (ox, oy), mirror, base, foot, top, bias, id, trans),
                     }
                 }
             }
-            // (only what the hole would bring to light: not where something
-            // that stays, a roof reaching back behind him, hides him too)
-            let figure = band.av_depth.iter().filter(|&&d| d > f32::MIN);
-            let covered = band.av_depth.iter().zip(&band.cut_depth).zip(&band.kept_depth).filter(|&((&a, &c), &k)| a > f32::MIN && c > a && k <= a);
-            // (and what stays hidden in the hole: something kept in front)
-            let kept = band.av_depth.iter().zip(&band.cut_depth).zip(&band.kept_depth).filter(|&((&a, &c), &k)| a > f32::MIN && c > a && k > a);
-            seen.fetch_add(figure.count(), std::sync::atomic::Ordering::Relaxed);
-            hidden.fetch_add(covered.count(), std::sync::atomic::Ordering::Relaxed);
-            blocked.fetch_add(kept.count(), std::sync::atomic::Ordering::Relaxed);
         });
-        (seen.into_inner(), hidden.into_inner(), blocked.into_inner())
     }
 }
 
@@ -968,13 +871,6 @@ impl<'a> Projection<'a> {
         ((rx - ry) / 4.0, (rx + ry) / 8.0 - z, rx + ry + 8.0 * z)
     }
 
-    /// How near a spot on the ground is to the viewer (the depth without
-    /// its height).
-    fn ground(&self, x: i32, y: i32) -> f32 {
-        let (cx, cy, _) = self.xf.cam;
-        self.offset((x - cx) as f32, (y - cy) as f32, 0.0).2
-    }
-
     /// A world position in the view (in the world's pixel grid, moved by
     /// whole pixels) and its depth.
     fn point(&self, x: i32, y: i32, z: i32) -> (f32, f32, f32) {
@@ -989,9 +885,9 @@ impl<'a> Projection<'a> {
 enum Job {
     /// The cubes of a model (`slot` in `DrawList::cubes`) at a position
     /// in the view and its depth.
-    Cubes { slot: usize, ax: f32, ay: f32, ad: f32, id: u32, trans: bool, cut: bool },
+    Cubes { slot: usize, ax: f32, ay: f32, ad: f32, id: u32, trans: bool },
     /// An upright picture (`pic` in `DrawList::boards`).
-    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool, cut: bool },
+    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool },
 }
 
 impl Job {
@@ -1013,36 +909,9 @@ struct DrawList {
     /// The pictures of the upright things: shape and frame.
     boards: Vec<(Rc<Shape>, usize)>,
     painted: Vec<Painted>,
-    /// Seeing through: the middle of the Avatar's body on screen, and
-    /// how near (depth on the ground) a thing must be to be cut away.
-    hole: Option<(f32, f32)>,
-    near: f32,
-    /// Where the Avatar's picture lies on screen (x0, y0, x1, y1).
-    av_rect: Option<(i32, i32, i32, i32)>,
-    /// The Avatar's height.
-    floor: i32,
-    /// Seeing through: flat ground with no room below it (the top of a
-    /// cliff, a hill): not cut away while his outline is shown - a round
-    /// hole in the landscape wandering with him looked odd.
-    ground: crate::hash::HashSet<usize>,
 }
 
 impl DrawList {
-    /// Seeing through: is this thing cut away round the Avatar? Reaching
-    /// up to his chest or higher (a railing or a low wall in front of
-    /// him hides little and stays), and all of its box nearer than he
-    /// stands (not the wall behind him, nor the floor; not he himself or
-    /// other people).
-    fn cut_away(&self, index: usize, it: &Item, info: &ShapeInfo, proj: &Projection) -> bool {
-        let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
-        self.hole.is_some()
-            && !self.ground.contains(&index)
-            && !info.translucent
-            && !it.is_actor()
-            && it.z + zd > self.floor + 32
-            && [(0, 0), (xd, 0), (0, yd), (xd, yd)].iter().all(|&(a, b)| proj.ground(it.x - a, it.y - b) > self.near)
-    }
-
     /// Adds an item drawn as cubes; the cubes of a model are put on
     /// screen once for all items using it.
     fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, pal: &Palette, proj: &Projection, kept: &mut Placed) {
@@ -1087,8 +956,7 @@ impl DrawList {
         };
         let (ax, ay, ad) = proj.point(it.x, it.y, it.z);
         let flipped = it.flags & FLG_FLIPPED != 0;
-        let cut = self.cut_away(index, it, info, proj);
-        self.jobs.push(Job::Cubes { slot, ax, ay, ad, id: index as u32 + 1, trans: info.translucent, cut });
+        self.jobs.push(Job::Cubes { slot, ax, ay, ad, id: index as u32 + 1, trans: info.translucent });
         self.painted.push(Painted { index, sx: ax as i32, sy: ay as i32, shape: it.shape, frame: it.frame, flipped });
     }
 }
@@ -1104,17 +972,6 @@ struct Band<'a> {
     behind: &'a mut [u32],
     /// Per pixel: the translucent thing last mixed into it.
     mixed: Vec<u32>,
-    /// Seeing through, per pixel: the nearest of what may be cut away, and
-    /// of the Avatar's figure (`av_id`), drawn or not.
-    /// (in the rectangle `rect` round his picture: x0, y0, x1, y1)
-    rect: (i32, i32, i32, i32),
-    cut_depth: Vec<f32>,
-    av_depth: Vec<f32>,
-    /// ... and of everything else solid (what stays when the hole opens);
-    /// whether the thing being drawn may be cut away.
-    kept_depth: Vec<f32>,
-    cutting: bool,
-    av_id: u32,
     colours: &'a [u32; 256],
     xform: &'a [(u32, u32, u32, u32); 256],
 }
@@ -1124,12 +981,6 @@ impl Band<'_> {
     #[inline(always)]
     fn at(&self, px: i32, py: i32) -> Option<usize> {
         (px >= 0 && py >= self.y0 && px < self.w && py < self.y1).then(|| ((py - self.y0) * self.w + px) as usize)
-    }
-
-    /// Does the rectangle (x0, y0, x1, y1) reach into the Avatar's?
-    fn near_avatar(&self, (x0, y0, x1, y1): (f32, f32, f32, f32)) -> bool {
-        let (rx0, ry0, rx1, ry1) = self.rect;
-        rx0 < rx1 && x0 < rx1 as f32 && x1 >= rx0 as f32 && y0 < ry1 as f32 && y1 >= ry0 as f32
     }
 
     /// Is everything in the rectangle (x0, y0, x1, y1) of the picture
@@ -1149,30 +1000,10 @@ impl Band<'_> {
         true
     }
 
-    /// Seeing through: the place of a pixel in the rectangle round the
-    /// Avatar's picture.
-    #[inline(always)]
-    fn in_rect(&self, px: i32, py: i32) -> Option<usize> {
-        let (x0, y0, x1, y1) = self.rect;
-        (px >= x0 && px < x1 && py >= y0 && py < y1).then(|| ((py - y0) * (x1 - x0) + px - x0) as usize)
-    }
-
-    /// Seeing through: something that may be cut away is at this pixel.
-    fn note_cut(&mut self, px: i32, py: i32, d: f32) {
-        if let Some(p) = self.in_rect(px, py) {
-            self.cut_depth[p] = self.cut_depth[p].max(d);
-        }
-    }
-
     /// A solid pixel, if nothing nearer is there.
     #[inline(always)]
     fn plot(&mut self, px: i32, py: i32, d: f32, colour: u32, id: u32) {
         let Some(p) = self.at(px, py) else { return };
-        if !self.cutting && id != self.av_id {
-            if let Some(q) = self.in_rect(px, py) {
-                self.kept_depth[q] = self.kept_depth[q].max(d);
-            }
-        }
         if d > self.depth[p] {
             if self.ids[p] != id {
                 self.behind[p] = self.ids[p];
@@ -1208,13 +1039,12 @@ impl Band<'_> {
 
     /// The cubes of a model placed at `(ax, ay)` with depth `ad`; `span`:
     /// the rows they reach relative to it.
-    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], sorted: bool, (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool, cut: bool, hole: Option<(f32, f32, f32)>) {
+    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], sorted: bool, (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool) {
         // nothing of it in this band?
         if ay + hi < self.y0 as f32 || ay + lo >= self.y1 as f32 {
             return;
         }
         let (cw, ch) = if slant { (3, 3) } else { (2, 3) };
-        self.cutting = cut;
         // (the cubes are sorted by rows: only those reaching this band)
         let (first, last) = if sorted {
             (cubes.partition_point(|c| c.1 < self.y0 as f32 - ay - ch as f32 - 1.0), cubes.partition_point(|c| c.1 < self.y1 as f32 - ay + 2.0))
@@ -1228,10 +1058,8 @@ impl Band<'_> {
             }
             let px = (ax + ox).floor() as i32 - 1;
             let d = ad + od;
-            // the common case (solid, not cut away, away from the Avatar's
-            // rectangle): straight into the band
-            let (rx0, ry0, rx1, ry1) = self.rect;
-            if !cut && !trans && (px >= rx1 || px + cw <= rx0 || py >= ry1 || py + ch <= ry0) {
+            // the common case (solid): straight into the band
+            if !trans {
                 let (xa, xb) = (px.max(0), (px + cw).min(self.w));
                 for yy in py.max(self.y0)..(py + ch).min(self.y1) {
                     let row = ((yy - self.y0) * self.w) as usize;
@@ -1253,15 +1081,7 @@ impl Band<'_> {
             }
             for yy in py..py + ch {
                 for xx in px..px + cw {
-                    if cut {
-                        self.note_cut(xx, yy, d);
-                        if hole.is_some_and(|h| in_hole(h, xx, yy)) {
-                            continue;
-                        }
-                    }
-                    if !trans {
-                        self.plot(xx, yy, d, colour, id);
-                    } else if self.xform[colour as usize].3 == 0 {
+                    if self.xform[colour as usize].3 == 0 {
                         // a colour of a translucent thing that is not mixed
                         // (the wooden screens in the mausoleum): solid, as
                         // in the original
@@ -1276,12 +1096,11 @@ impl Band<'_> {
     }
 
     /// An upright picture with its anchor at `(ox, oy)`.
-    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool, cut: bool, hole: Option<(f32, f32, f32)>) {
+    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool) {
         let top_row = oy - f.yoff;
         if top_row + f.height <= self.y0 || top_row >= self.y1 {
             return;
         }
-        self.cutting = cut;
         // nothing above the ceiling (`top` over the foot)
         let first = foot.saturating_sub(top).saturating_sub(top_row).max(0);
         for row in (self.y0 - top_row).max(first)..(self.y1 - top_row).min(f.height) {
@@ -1295,17 +1114,6 @@ impl Band<'_> {
                     continue;
                 }
                 let px = if mirror { ox + f.xoff - 1 - col } else { ox - f.xoff + col };
-                if cut {
-                    self.note_cut(px, py, d);
-                    if hole.is_some_and(|h| in_hole(h, px, py)) {
-                        continue;
-                    }
-                }
-                if id == self.av_id {
-                    if let Some(p) = self.in_rect(px, py) {
-                        self.av_depth[p] = self.av_depth[p].max(d);
-                    }
-                }
                 if trans {
                     self.mix(px, py, d, c as u32, id);
                 } else {
@@ -1584,8 +1392,7 @@ impl TurnView {
         let mirror = flipped ^ odd;
         let id = index as u32 + 1;
         list.boards.push((shape, pic));
-        let cut = list.cut_away(index, it, info, proj);
-        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top: i32::MAX, bias: 0.0, id, trans: info.translucent, cut });
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top: i32::MAX, bias: 0.0, id, trans: info.translucent });
         list.painted.push(Painted { index, sx: ox, sy: oy, shape: it.shape, frame: it.frame, flipped: mirror });
     }
 
@@ -1646,13 +1453,6 @@ fn ceilings(drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<us
         }
     }
     found
-}
-
-/// Is a pixel cut away by the hole round the Avatar at `(hx, hy)`? In
-/// its outer part every other one.
-fn in_hole((hx, hy, open): (f32, f32, f32), x: i32, y: i32) -> bool {
-    let r = ((x as f32 - hx).powi(2) + (y as f32 - hy).powi(2)).sqrt() / open;
-    r < HOLE_SOFT || (r < HOLE && (x + y) & 1 == 0)
 }
 
 /// Palette index of black (the gaps painted between bones, see `model`).
