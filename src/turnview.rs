@@ -807,10 +807,11 @@ fn board_offset(xd: i32, yd: i32) -> (i32, i32) {
 /// trunk (one or two pieces) with one or two tops laid beside it, where
 /// their pictures fall onto the trunk in the original view; turned, each
 /// top lay flat over its own place and the branches stuck out sideways.
-/// (57: the dark tops in pieces, 199: the light one in one piece.)
-const TREE_TOPS: [u32; 2] = [57, 199];
-/// The pieces of tree trunks (see `TREE_TOPS`).
-const TREE_TRUNKS: [u32; 1] = [56];
+/// The street lamps are the same: a post with the lamps on their arms
+/// laid on top of it beside its middle.
+/// (top, what it stands on: 57 the dark tree tops in pieces, 199 the
+/// light one in one piece, on trunk pieces 56; 690 lamp heads on posts 67)
+const HUNG: [(u32, u32); 3] = [(57, 56), (199, 56), (690, 67)];
 
 /// For each tree top among the things drawn: the trunk it hangs on (its
 /// index, the trunk and its info). The trunk is the piece whose top
@@ -818,7 +819,8 @@ const TREE_TRUNKS: [u32; 1] = [56];
 /// covers in the original view, the nearest to the picture's middle.
 fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<usize, (usize, Item, ShapeInfo)> {
     let mut out = HashMap::default();
-    for (index, it, info, _) in drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape)) {
+    let hung = |shape: u32| HUNG.iter().any(|h| h.0 == shape);
+    for (index, it, info, _) in drawn.iter().filter(|d| hung(d.1.shape)) {
         let Some(shape) = shapes.get(it.shape) else { continue };
         let Some(pic) = stand_in(&shape, it.frame as usize, info) else { continue };
         let f = &shape.frames[pic];
@@ -831,7 +833,7 @@ fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Mo
         let lower = upper + f.height;
         let trunk = drawn
             .iter()
-            .filter(|(_, t, _, _)| TREE_TRUNKS.contains(&t.shape))
+            .filter(|(_, t, _, _)| HUNG.contains(&(it.shape, t.shape)))
             .filter_map(|(i, t, ti, _)| {
                 let (xd, yd, zd) = ti.footpad(t.flags & FLG_FLIPPED != 0);
                 let (cx, cy) = (t.x - xd / 2, t.y - yd / 2);
@@ -848,10 +850,10 @@ fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Mo
     // the side pieces of a top (beside the trunk) hang on the trunk of the
     // piece next to them at the same height
     let mut sides = Vec::new();
-    for (index, it, ..) in drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape) && !out.contains_key(&d.0)) {
+    for (index, it, ..) in drawn.iter().filter(|d| hung(d.1.shape) && !out.contains_key(&d.0)) {
         let next = drawn
             .iter()
-            .filter(|(i, t, ..)| out.contains_key(i) && (t.z - it.z).abs() <= 16)
+            .filter(|(i, t, ..)| t.shape == it.shape && out.contains_key(i) && (t.z - it.z).abs() <= 16)
             .map(|(i, t, ..)| ((t.x - it.x).abs().max((t.y - it.y).abs()), *i))
             .filter(|&(far, _)| far <= 256)
             .min();
@@ -861,7 +863,7 @@ fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Mo
     }
     out.extend(sides);
     if crate::debug::env().trace {
-        let tops = drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape)).count();
+        let tops = drawn.iter().filter(|d| hung(d.1.shape)).count();
         eprintln!("tree tops: {} of {tops} on their trunks", out.len());
     }
     out
