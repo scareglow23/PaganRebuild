@@ -128,20 +128,17 @@ impl Game {
     /// Direction (0 up, then clockwise) and length (0 short .. 2 long) of
     /// the pointer at `at`, seen from the Avatar. As the original (after
     /// ScummVM's Mouse::getMouseDirectionScreen / getMouseLength): the
-    /// reference point lies a little below where the Avatar stands, up and
+    /// reference point lies at the Avatar's feet (`pointer_origin`), up and
     /// down count double (the view is flattened), and the lengths change
     /// at 30 and 100 of 320 pixels across, 30 and 100 of 320 up and down
     /// of the original's 200 high screen; here measured by the view's
     /// height, so that a wide view does not stretch them.
     fn pointer_direction(&self, at: (i32, i32)) -> (usize, usize) {
-        let av = self.avatar();
         let h = self.view.size.1.max(1) as f32;
-        let (ax, ay) = self.to_screen(av.x, av.y, av.z);
-        let dx = (at.0 - ax) as f32;
-        let dy = (ay as f32 + h * 14.0 / 200.0) - at.1 as f32; // up is positive
-        // clockwise from up, in eighths
-        let angle = dx.atan2(2.0 * dy).to_degrees().rem_euclid(360.0);
-        let dir = ((angle + 22.5) / 45.0) as usize % 8;
+        let (ox, oy) = self.pointer_origin();
+        let dx = at.0 as f32 - ox;
+        let dy = oy - at.1 as f32; // up is positive
+        let dir = self.pointer_way((at.0 as f32, at.1 as f32)) as usize;
         let scale = h / 200.0;
         let (x_short, x_med) = (30.0 * scale, 100.0 * scale);
         let (y_short, y_med) = (30.0 * 200.0 / 320.0 * scale, 100.0 * 200.0 / 320.0 * scale);
@@ -153,5 +150,47 @@ impl Game {
             0
         };
         (dir, length)
+    }
+
+    /// The way from the Avatar to the pointer at `at` on the screen, in
+    /// eighths (0 up, clockwise), as its arrow shows it and as walking
+    /// towards it goes. Close to the border of two eighths the way shown
+    /// before stays (a little past the border), so that the arrow does not
+    /// flicker back and forth when the Avatar or the pointer moves by a
+    /// pixel.
+    pub fn pointer_way(&self, at: (f32, f32)) -> u8 {
+        /// How far (degrees) past the border the way shown before stays.
+        const KEEP: f32 = 6.0;
+        let (ox, oy) = self.pointer_origin();
+        let (dx, dy) = (at.0 - ox, oy - at.1); // up is positive
+        // clockwise from up; up and down count double (the view is flattened)
+        let angle = dx.atan2(2.0 * dy).to_degrees().rem_euclid(360.0);
+        let dir = (((angle + 22.5) / 45.0) as usize % 8) as u8;
+        let dir = match self.ui.pointer_dir.get() {
+            Some(last) if last != dir => {
+                let off = ((angle - last as f32 * 45.0).rem_euclid(360.0) + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() < 22.5 + KEEP { last } else { dir }
+            }
+            _ => dir,
+        };
+        self.ui.pointer_dir.set(Some(dir));
+        dir
+    }
+
+    /// The point on screen the pointer's direction is seen from (see
+    /// `pointer_direction`). Walking towards the pointer goes from here
+    /// too, so that he goes the way the arrow points (as in the original,
+    /// where both are one). The original takes 14 pixels below the middle
+    /// of the screen, and its camera looks at the Avatar 20 above where he
+    /// stands (ScummVM's Mouse::getMouseDirectionWorld, CameraProcess): so
+    /// 6 pixels above his feet. (Pixels of the view are pixels of the
+    /// original pictures, whatever the size of the view; taken 14 below
+    /// the feet and grown with the view, the arrow turned round a point
+    /// under him; taken right at the feet, just under them to the right it
+    /// pointed down-right where the original points down.)
+    pub fn pointer_origin(&self) -> (f32, f32) {
+        let av = self.avatar();
+        let (ax, ay) = self.to_screen(av.x, av.y, av.z);
+        (ax as f32, ay as f32 - 6.0)
     }
 }

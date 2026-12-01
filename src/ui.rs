@@ -43,6 +43,9 @@ pub struct Ui {
     /// Its name, shown over it: it may stand behind the Avatar or
     /// something else, where its light is not seen.
     pub picked_name: Option<String>,
+    /// The way the pointer's arrow showed last (0 up, clockwise on the
+    /// screen): near the border of two eighths it is kept (cursor.rs).
+    pub pointer_dir: std::cell::Cell<Option<u8>>,
     /// The last thing picked in the world (and where it lay round the
     /// Avatar, where he stood): picking again goes on from there while
     /// he stands still, after the pick was let go (used, a window).
