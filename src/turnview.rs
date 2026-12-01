@@ -34,6 +34,7 @@ const MIN_COVER: f32 = 0.9;
 const MIN_FILL: f32 = 0.85;
 /// How long a quarter turn takes.
 const TURN_TIME: Duration = Duration::from_millis(450);
+
 /// A cube of an item, relative to the item's position (the far corner of
 /// its box, at its bottom).
 #[derive(Clone, Copy)]
@@ -308,43 +309,40 @@ impl TurnView {
 /// The model of a shape's frame (see `TurnView::model`): plain data, so
 /// that many are built at once on all cores.
 fn build_model(s: &Shape, info: &ShapeInfo, shape: u32, frame: u32, flipped: bool) -> Option<Model> {
-    {
-        let f = &s.frames[stand_in(s, frame as usize, info)?];
-        let (xd, yd, zd) = info.footpad(flipped);
-        // The ground pictures leave their edges out (the next tile covers
-        // them): there the nearest drawn pixel is used.
-        let reach = if zd == 0 || info.land { 3 } else { 0 };
-        // Bones and rubble on the floor are painted with black between
-        // the pieces; as cubes that black became a dark slab on the floor
-        // when turned. There it is left out: the floor shows through.
-        let debris = info.land && !info.occl && !info.roof && zd > 0 && zd <= 8 && black_between(f);
-        let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach, debris);
-        let opaque = f.pixels.iter().filter(|&&c| c != TRANSPARENT).count().max(1) as f32;
-        let hit = f.pixels.iter().zip(&covered).filter(|(&c, &cov)| c != TRANSPARENT && cov).count() as f32;
-        let inside = covered.iter().filter(|&&c| c).count().max(1) as f32;
-        // Walls are marked as hiding what is behind them; they and the
-        // ground make good cubes, anything else only if it fills its box.
-        let boxy = hit >= MIN_COVER * opaque && hit >= MIN_FILL * inside;
-        if crate::debug::env().models {
-            eprintln!("model shape {shape} frame {frame} box {xd}x{yd}x{zd} cover {:.2} fill {:.2} occl {} land {} solid {}",
-                      hit / opaque, hit / inside, info.occl, info.land, info.solid);
-        }
-        // Furniture one can put things on (tables, benches, beds) lies
-        // within its box, legs and all: as cubes it keeps its shape and
-        // place when turned. (Trees are much higher; a mushroom cap
-        // reaches far beyond its box.)
-        let furniture = info.land && zd <= 24 && hit >= MIN_COVER * opaque;
-        let model = if info.occl || zd == 0 || (info.land && zd <= 8) || furniture || boxy {
-            grid.cubes(xd, yd, info.land)
-        } else {
-            upright_model(f, flipped, xd, yd)
-        };
-        Some(model)
+    let f = &s.frames[stand_in(s, frame as usize, info)?];
+    let (xd, yd, zd) = info.footpad(flipped);
+    // The ground pictures leave their edges out (the next tile covers
+    // them): there the nearest drawn pixel is used.
+    let reach = if zd == 0 || info.land { 3 } else { 0 };
+    // Bones and rubble on the floor are painted with black between
+    // the pieces; as cubes that black became a dark slab on the floor
+    // when turned. There it is left out: the floor shows through.
+    let debris = info.land && !info.occl && !info.roof && zd > 0 && zd <= 8 && black_between(f);
+    let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach, debris);
+    let opaque = f.pixels.iter().filter(|&&c| c != TRANSPARENT).count().max(1) as f32;
+    let hit = f.pixels.iter().zip(&covered).filter(|(&c, &cov)| c != TRANSPARENT && cov).count() as f32;
+    let inside = covered.iter().filter(|&&c| c).count().max(1) as f32;
+    // Walls are marked as hiding what is behind them; they and the
+    // ground make good cubes, anything else only if it fills its box.
+    let boxy = hit >= MIN_COVER * opaque && hit >= MIN_FILL * inside;
+    if crate::debug::env().models {
+        eprintln!("model shape {shape} frame {frame} box {xd}x{yd}x{zd} cover {:.2} fill {:.2} occl {} land {} solid {}",
+                  hit / opaque, hit / inside, info.occl, info.land, info.solid);
     }
+    // Furniture one can put things on (tables, benches, beds) lies
+    // within its box, legs and all: as cubes it keeps its shape and
+    // place when turned. (Trees are much higher; a mushroom cap
+    // reaches far beyond its box.)
+    let furniture = info.land && zd <= 24 && hit >= MIN_COVER * opaque;
+    let model = if info.occl || zd == 0 || (info.land && zd <= 8) || furniture || boxy {
+        grid.cubes(xd, yd, info.land)
+    } else {
+        upright_model(f, flipped, xd, yd)
+    };
+    Some(model)
 }
 
 impl TurnView {
-
     /// Whether the frames of a shape are one thing seen from eight
     /// directions, one after the other (chairs): eight frames, where each
     /// of 1, 2, 3 is 7, 6, 5 mirrored (seen from the other side).
@@ -775,8 +773,6 @@ impl Grid {
     }
 }
 
-/// The pixel (column, row) of a frame at a position relative to its
-/// anchor (the item's position), if it lies within the frame.
 /// The picture to show turned for frame `frame` of a shape: itself, but
 /// for one all of one colour (the black pieces of rock that cover what
 /// lies beyond, meant to be seen only from the front: turned they stood
@@ -803,6 +799,8 @@ fn one_colour(f: &Frame) -> bool {
     all >= 64 && same * 100 >= all * 98
 }
 
+/// The pixel (column, row) of a frame at a position relative to its
+/// anchor (the item's position), if it lies within the frame.
 fn frame_pixel(f: &Frame, flipped: bool, sx: i32, sy: i32) -> Option<(i32, i32)> {
     let col = if flipped { f.xoff - 1 - sx } else { sx + f.xoff };
     let row = sy + f.yoff;
@@ -1006,7 +1004,9 @@ impl DrawList {
     /// Adds an item drawn as cubes; the cubes of a model are put on
     /// screen once for all items using it.
     fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, proj: &Projection, kept: &Placed) {
-        let Model::Cubes(cubes) = &**model else { return };
+        if !matches!(**model, Model::Cubes(..)) {
+            return;
+        }
         let key = Rc::as_ptr(model);
         let slot = match self.slots.get(&key) {
             Some(&slot) => slot,
@@ -1016,7 +1016,6 @@ impl DrawList {
                     None => {
                         // put on screen later, all at once (`place_pending`)
                         self.pending.push((self.cubes.len(), model.clone(), info.translucent));
-                        let _ = cubes;
                         std::sync::Arc::new((Vec::new(), (0.0, 0.0), (0.0, 0.0, 0.0), true))
                     }
                 };
@@ -1248,8 +1247,9 @@ impl TurnView {
     /// wrong. The pieces lying side by side at one height are made one
     /// roof: each spot rises with its distance from the nearest edge (the
     /// ridge in the middle, hips at the corners, where the paintings have
-    /// them), coloured from the pictures put together as in the original. Returns per item index: the whole
-    /// roof (for its frontmost piece) or None (the other pieces).
+    /// them), coloured from the pictures put together as in the original.
+    /// Returns per item index: the whole roof (for its frontmost piece) or
+    /// None (the other pieces).
     fn roofs(&mut self, scene: &Scene, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)], shapes: &mut Shapes, (w, h): (i32, i32)) -> HashMap<usize, Option<Rc<Model>>> {
         let mut out = HashMap::default();
         // every piece near the view (also those just outside it: the roof
@@ -1526,7 +1526,7 @@ fn ceilings(drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<us
     found
 }
 
-/// Palette index of black (the gaps painted between bones, see `model`).
+/// Palette index of black (the gaps painted between bones, see `build_model`).
 const BLACK: u16 = 0;
 
 /// Is a picture of something lying on the floor painted with black
@@ -1553,13 +1553,6 @@ fn black_between(f: &Frame) -> bool {
     drawn > 0 && black * 5 >= drawn && (inner * 10 >= black || black * 2 >= drawn)
 }
 
-/// Where the original never drew anything (under a walkway, behind a
-/// gate, the side of a raised piece of ground the original showed only
-/// from the other side) the turned view has holes. A hole with something
-/// drawn above and below it is filled in shadow, with the grain of what
-/// lies below mirrored up into it (a bank of earth under a lawn, not
-/// streaks of the lawn's edge running down); open spaces (beyond the edge
-/// of the map) stay.
 /// The colour the sides never drawn get (per 100 of the brightness).
 const EARTH: (u32, u32, u32) = (118, 98, 72);
 
@@ -1586,6 +1579,13 @@ fn side_tint(surf: &Surface, ids: &[u32], x: i32, start: i32) -> (u32, u32, u32)
     (t(r), t(g), t(b))
 }
 
+/// Where the original never drew anything (under a walkway, behind a
+/// gate, the side of a raised piece of ground the original showed only
+/// from the other side) the turned view has holes. A hole with something
+/// drawn above and below it is filled in shadow, with the grain of what
+/// lies below mirrored up into it (a bank of earth under a lawn, not
+/// streaks of the lawn's edge running down); open spaces (beyond the edge
+/// of the map) stay. `person`: whether a thing (by id) is a person.
 fn fill_gaps(surf: &mut Surface, ids: &[u32], person: &dyn Fn(u32) -> bool) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
