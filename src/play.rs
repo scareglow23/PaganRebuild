@@ -68,7 +68,7 @@ fn read_input(window: &Window, surf: &Surface, game: &Game, run: Option<bool>, r
     }
     if right_walks && window.get_mouse_down(MouseButton::Right) {
         let (mx, my) = mouse_pos(window, MouseMode::Clamp)?;
-        // seen from where the pointer's arrow is (a little below the Avatar)
+        // seen from where the pointer's arrow turns (at the Avatar's feet)
         let origin = game.pointer_origin();
         let (dx, dy) = (mx - origin.0, my - origin.1);
         if dx.abs() + dy.abs() < 8.0 {
