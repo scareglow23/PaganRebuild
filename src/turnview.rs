@@ -450,6 +450,15 @@ impl TurnView {
         }
         let ceilings = ceilings(&drawn);
         let roofs = self.roofs(scene, &drawn, shapes, (w, h));
+        // the tops of the trees hang on their trunks; with the outline on,
+        // the trees are not cut away round the Avatar (he shows through)
+        let crowns = tree_tops(shapes, &drawn);
+        if scene.outline {
+            for (&crown, &(trunk, ..)) in &crowns {
+                list.ground.insert(crown);
+                list.ground.insert(trunk);
+            }
+        }
         // Floor blocks side by side: the sides they lie against each other
         // with are never seen (about half the cubes of the floor).
         let slab = |it: &Item, info: &ShapeInfo, model: &Option<Rc<Model>>| {
@@ -474,6 +483,10 @@ impl TurnView {
                 }
                 (_, model) => model,
             };
+            if let Some(&(_, trunk, tinfo)) = crowns.get(&index) {
+                self.add_crown(&mut list, shapes, &proj, quarter, index, &it, &info, &trunk, &tinfo);
+                continue;
+            }
             match model.as_ref() {
                 Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj, &mut self.placed),
                 _ => {
@@ -851,6 +864,70 @@ fn frame_pixel(f: &Frame, flipped: bool, sx: i32, sy: i32) -> Option<(i32, i32)>
 fn board_offset(xd: i32, yd: i32) -> (i32, i32) {
     let (fx, fy) = (-xd / 2, -yd / 2);
     (-(fx - fy).div_euclid(4), -(fx + fy).div_euclid(8))
+}
+
+/// The pictures of tree tops (found by looking at the maps). A tree is a
+/// trunk (one or two pieces) with one or two tops laid beside it, where
+/// their pictures fall onto the trunk in the original view; turned, each
+/// top lay flat over its own place and the branches stuck out sideways.
+/// (57: the dark tops in pieces, 199: the light one in one piece.)
+const TREE_TOPS: [u32; 2] = [57, 199];
+/// The pieces of tree trunks (see `TREE_TOPS`).
+const TREE_TRUNKS: [u32; 1] = [56];
+
+/// For each tree top among the things drawn: the trunk it hangs on (its
+/// index, the trunk and its info). The trunk is the piece whose top
+/// reaches up to the tree top and whose middle and top the top's picture
+/// covers in the original view, the nearest to the picture's middle.
+fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<usize, (usize, Item, ShapeInfo)> {
+    let mut out = HashMap::default();
+    for (index, it, info, _) in drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape)) {
+        let Some(shape) = shapes.get(it.shape) else { continue };
+        let Some(pic) = stand_in(&shape, it.frame as usize, info) else { continue };
+        let f = &shape.frames[pic];
+        // the picture's columns in the original view
+        let ax = (it.x - it.y) / 4;
+        let (left, right) = if it.flags & FLG_FLIPPED != 0 { (ax + f.xoff - f.width, ax + f.xoff) } else { (ax - f.xoff, ax - f.xoff + f.width) };
+        let mid = (left + right) / 2;
+        // and its rows
+        let upper = (it.x + it.y) / 8 - it.z - f.yoff;
+        let lower = upper + f.height;
+        let trunk = drawn
+            .iter()
+            .filter(|(_, t, _, _)| TREE_TRUNKS.contains(&t.shape))
+            .filter_map(|(i, t, ti, _)| {
+                let (xd, yd, zd) = ti.footpad(t.flags & FLG_FLIPPED != 0);
+                let (cx, cy) = (t.x - xd / 2, t.y - yd / 2);
+                let tx = (cx - cy) / 4;
+                let ty = (cx + cy) / 8 - t.z - zd;
+                let fits = t.z < it.z && t.z + zd >= it.z - 32 && tx > left + 8 && tx < right - 8 && ty >= upper && ty <= lower + 16;
+                fits.then(|| ((tx - mid).abs() + (t.z + zd - it.z).abs(), *i, *t, *ti))
+            })
+            .min_by_key(|c| c.0);
+        if let Some((_, i, t, ti)) = trunk {
+            out.insert(*index, (i, t, ti));
+        }
+    }
+    // the side pieces of a top (beside the trunk) hang on the trunk of the
+    // piece next to them at the same height
+    let mut sides = Vec::new();
+    for (index, it, ..) in drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape) && !out.contains_key(&d.0)) {
+        let next = drawn
+            .iter()
+            .filter(|(i, t, ..)| out.contains_key(i) && (t.z - it.z).abs() <= 16)
+            .map(|(i, t, ..)| ((t.x - it.x).abs().max((t.y - it.y).abs()), *i))
+            .filter(|&(far, _)| far <= 256)
+            .min();
+        if let Some((_, i)) = next {
+            sides.push((*index, out[&i]));
+        }
+    }
+    out.extend(sides);
+    if crate::debug::env().trace {
+        let tops = drawn.iter().filter(|d| TREE_TOPS.contains(&d.1.shape)).count();
+        eprintln!("tree tops: {} of {tops} on their trunks", out.len());
+    }
+    out
 }
 
 /// A thing that is drawn as a flat picture standing upright.
@@ -1481,6 +1558,37 @@ fn roof_model(members: &[(usize, Item, ShapeInfo)], anchor: &Item, shapes: &mut 
 }
 
 impl TurnView {
+    /// A tree top (see `tree_tops`): its picture standing upright over the
+    /// middle of its trunk, where it is beside it in the original view
+    /// (mirrored with it every other quarter turn), as near as the trunk.
+    #[allow(clippy::too_many_arguments)]
+    fn add_crown(&mut self, list: &mut DrawList, shapes: &mut Shapes, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, trunk: &Item, tinfo: &ShapeInfo) {
+        let Some(shape) = shapes.get(it.shape) else { return };
+        let Some(pic) = stand_in(&shape, it.frame as usize, info) else { return };
+        let flipped = it.flags & FLG_FLIPPED != 0;
+        let odd = quarter % 2 == 1;
+        let (xd, yd, _) = tinfo.footpad(trunk.flags & FLG_FLIPPED != 0);
+        let (cx, cy) = (trunk.x - xd / 2, trunk.y - yd / 2);
+        // where the top's picture is beside the trunk's middle on the
+        // original screen
+        let dx = ((it.x - it.y) - (cx - cy)) as f32 / 4.0;
+        let dy = ((it.x + it.y) - (cx + cy)) as f32 / 8.0 - (it.z - trunk.z) as f32;
+        let (fx, fy, _) = proj.point(cx, cy, trunk.z);
+        let ox = if odd { (fx - dx).round() as i32 + 1 } else { (fx + dx).round() as i32 };
+        let oy = (fy + dy).round() as i32;
+        let base = [(0, 0), (xd, 0), (0, yd), (xd, yd)]
+            .iter()
+            .map(|&(a, b)| proj.point(trunk.x - a, trunk.y - b, trunk.z).2)
+            .fold(f32::MIN, f32::max);
+        let foot = fy.round() as i32;
+        let mirror = flipped ^ odd;
+        let id = index as u32 + 1;
+        list.boards.push((shape, pic));
+        let cut = list.cut_away(index, it, info, proj);
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top: i32::MAX, bias: 0.0, id, trans: info.translucent, cut });
+        list.painted.push(Painted { index, sx: ox, sy: oy, shape: it.shape, frame: it.frame, flipped: mirror });
+    }
+
     /// A floor block's model without the sides `sides` (see `inner`):
     /// what is left of them is the top layer.
     fn inner_model(&mut self, m: &Rc<Model>, sides: u8, xd: i32, yd: i32) -> Rc<Model> {
