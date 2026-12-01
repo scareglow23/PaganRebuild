@@ -165,7 +165,30 @@ pub struct TurnView {
     ids: Vec<u32>,
     behind: Vec<u32>,
     width: i32,
+    /// Sloped roofs made whole (see `roofs`), by their pieces; and per
+    /// shape and frame whether it is a piece of one.
+    roof_models: HashMap<u64, Rc<Model>>,
+    roof_piece: HashMap<(u32, u32), bool>,
+    /// Per piece (number and place): whether a room lies under it.
+    roof_hollow: HashMap<(u16, i32, i32, i32), bool>,
+    /// The cubes of the models as last put on screen (see `Placed`).
+    placed: Placed,
+    /// Floor blocks without the sides another block of the same height
+    /// lies against (by model and the sides: +x, -x, +y, -y).
+    inner: HashMap<(*const Model, u8), (Rc<Model>, Rc<Model>)>,
 }
+
+/// The cubes of each model on screen relative to the item (x, y, depth,
+/// colour), sorted by rows, with the rows they reach: the same for every
+/// picture at one angle and palette, so kept from one to the next (the
+/// model is kept with them, so that its place in memory is not reused).
+#[derive(Default)]
+struct Placed {
+    key: (u32, u64),
+    models: HashMap<(*const Model, bool), (Rc<Model>, PlacedCubes)>,
+}
+
+type PlacedCubes = std::sync::Arc<(Vec<(f32, f32, f32, u32)>, (f32, f32), (f32, f32, f32), bool)>;
 
 /// What the turned renderer needs to know about the scene.
 pub struct Scene<'a> {
@@ -180,6 +203,10 @@ pub struct Scene<'a> {
     pub person_frame: &'a dyn Fn(&Item, i32) -> (u32, bool),
     /// The weapon in the Avatar's hand: (item index, shape, frame, dx, dy).
     pub overlay: Option<(usize, u32, u32, i32, i32)>,
+    /// With the lighting on: light and shadow painted into the pictures
+    /// are left out, as in the view as in the original (see
+    /// `view::ViewOptions::plain_floor`).
+    pub plain_floor: bool,
 }
 
 impl TurnView {
@@ -222,6 +249,10 @@ impl TurnView {
     /// The Avatar's pictures changed (option "show armour"): what was built from them is stale.
     pub fn forget_models(&mut self) {
         self.models.retain(|k, _| k.0 != crate::outfit::AVATAR_SHAPE);
+        self.roof_models.clear();
+        self.roof_hollow.clear();
+        self.placed.models.clear();
+        self.inner.clear();
     }
 
     /// Back to the original side at once.
@@ -269,37 +300,49 @@ impl TurnView {
             return Some(m.clone());
         }
         let s = shapes.get(shape)?;
-        let f = s.frames.get(frame as usize)?;
-        let (xd, yd, zd) = info.footpad(flipped);
-        // The ground pictures leave their edges out (the next tile covers
-        // them): there the nearest drawn pixel is used.
-        let reach = if zd == 0 || info.land { 3 } else { 0 };
-        let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach);
-        let opaque = f.pixels.iter().filter(|&&c| c != TRANSPARENT).count().max(1) as f32;
-        let hit = f.pixels.iter().zip(&covered).filter(|(&c, &cov)| c != TRANSPARENT && cov).count() as f32;
-        let inside = covered.iter().filter(|&&c| c).count().max(1) as f32;
-        // Walls are marked as hiding what is behind them; they and the
-        // ground make good cubes, anything else only if it fills its box.
-        let boxy = hit >= MIN_COVER * opaque && hit >= MIN_FILL * inside;
-        if crate::debug::env().models {
-            eprintln!("model shape {shape} frame {frame} box {xd}x{yd}x{zd} cover {:.2} fill {:.2} occl {} land {} solid {}",
-                      hit / opaque, hit / inside, info.occl, info.land, info.solid);
-        }
-        // Furniture one can put things on (tables, benches, beds) lies
-        // within its box, legs and all: as cubes it keeps its shape and
-        // place when turned. (Trees are much higher; a mushroom cap
-        // reaches far beyond its box.)
-        let furniture = info.land && zd <= 24 && hit >= MIN_COVER * opaque;
-        let model = if info.occl || zd == 0 || (info.land && zd <= 8) || furniture || boxy {
-            grid.cubes(xd, yd)
-        } else {
-            upright_model(f, flipped, xd, yd)
-        };
-        let m = Rc::new(model);
+        let m = Rc::new(build_model(&s, info, shape, frame, flipped)?);
         self.models.insert(key, m.clone());
         Some(m)
     }
+}
 
+/// The model of a shape's frame (see `TurnView::model`): plain data, so
+/// that many are built at once on all cores.
+fn build_model(s: &Shape, info: &ShapeInfo, shape: u32, frame: u32, flipped: bool) -> Option<Model> {
+    let f = &s.frames[stand_in(s, frame as usize, info)?];
+    let (xd, yd, zd) = info.footpad(flipped);
+    // The ground pictures leave their edges out (the next tile covers
+    // them): there the nearest drawn pixel is used.
+    let reach = if zd == 0 || info.land { 3 } else { 0 };
+    // Bones and rubble on the floor are painted with black between
+    // the pieces; as cubes that black became a dark slab on the floor
+    // when turned. There it is left out: the floor shows through.
+    let debris = info.land && !info.occl && !info.roof && zd > 0 && zd <= 8 && black_between(f);
+    let (grid, covered) = Grid::sample(f, flipped, (xd, yd, zd), reach, debris);
+    let opaque = f.pixels.iter().filter(|&&c| c != TRANSPARENT).count().max(1) as f32;
+    let hit = f.pixels.iter().zip(&covered).filter(|(&c, &cov)| c != TRANSPARENT && cov).count() as f32;
+    let inside = covered.iter().filter(|&&c| c).count().max(1) as f32;
+    // Walls are marked as hiding what is behind them; they and the
+    // ground make good cubes, anything else only if it fills its box.
+    let boxy = hit >= MIN_COVER * opaque && hit >= MIN_FILL * inside;
+    if crate::debug::env().models {
+        eprintln!("model shape {shape} frame {frame} box {xd}x{yd}x{zd} cover {:.2} fill {:.2} occl {} land {} solid {}",
+                  hit / opaque, hit / inside, info.occl, info.land, info.solid);
+    }
+    // Furniture one can put things on (tables, benches, beds) lies
+    // within its box, legs and all: as cubes it keeps its shape and
+    // place when turned. (Trees are much higher; a mushroom cap
+    // reaches far beyond its box.)
+    let furniture = info.land && zd <= 24 && hit >= MIN_COVER * opaque;
+    let model = if info.occl || zd == 0 || (info.land && zd <= 8) || furniture || boxy {
+        grid.cubes(xd, yd, info.land)
+    } else {
+        upright_model(f, flipped, xd, yd)
+    };
+    Some(model)
+}
+
+impl TurnView {
     /// Whether the frames of a shape are one thing seen from eight
     /// directions, one after the other (chairs): eight frames, where each
     /// of 1, 2, 3 is 7, 6, 5 mirrored (seen from the other side).
@@ -346,29 +389,6 @@ impl TurnView {
         Some((f + 2 * quarter).rem_euclid(8) as u32)
     }
 
-    /// Works out the models of a few items around the view ahead of time,
-    /// so that the first turn does not stall. Returns how many were made.
-    pub fn prepare(&mut self, items: &[Item], infos: &[ShapeInfo], shapes: &mut Shapes, cam: (i32, i32, i32), budget: std::time::Duration) -> usize {
-        let start = std::time::Instant::now();
-        let mut made = 0;
-        for it in items {
-            if made > 0 && start.elapsed() >= budget {
-                break;
-            }
-            if !it.in_world() || it.is_actor() || (it.x - cam.0).abs() > 2048 || (it.y - cam.1).abs() > 2048 {
-                continue;
-            }
-            let flipped = it.flags & FLG_FLIPPED != 0;
-            if self.models.contains_key(&(it.shape, it.frame, flipped)) {
-                continue;
-            }
-            let Some(info) = infos.get(it.shape as usize) else { continue };
-            self.model(shapes, info, it.shape, it.frame, flipped);
-            made += 1;
-        }
-        made
-    }
-
     /// Draws the world turned by `xf.angle`. Returns what was drawn.
     pub fn render(&mut self, surf: &mut Surface, xf: &Xform, scene: &Scene, shapes: &mut Shapes) -> Vec<Painted> {
         let (w, h) = (surf.width, surf.height);
@@ -392,20 +412,63 @@ impl TurnView {
         // 2. the cubes of every model once on screen (relative to the
         // item), the pictures of the upright things; the list of jobs
         let mut list = DrawList::default();
+        let pal_sum = scene.pal.colors.iter().enumerate().fold(0u64, |a, (i, &c)| a.wrapping_mul(31).wrapping_add(c as u64 ^ i as u64));
+        let placed_key = (xf.angle.to_bits(), pal_sum);
+        if self.placed.key != placed_key || self.placed.models.len() > 3000 {
+            self.placed = Placed { key: placed_key, models: HashMap::default() };
+        }
+        let ceilings = ceilings(&drawn);
+        let roofs = self.roofs(scene, &drawn, shapes, (w, h));
+        // the tops of the trees hang on their trunks
+        let crowns = tree_tops(shapes, &drawn);
+        // Floor blocks side by side: the sides they lie against each other
+        // with are never seen (about half the cubes of the floor).
+        let slab = |it: &Item, info: &ShapeInfo, model: &Option<Rc<Model>>| {
+            let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+            (info.land && !info.translucent && zd <= 8 && matches!(model.as_deref(), Some(Model::Cubes(..)))).then_some((xd, yd, zd))
+        };
+        let slabs: crate::hash::HashSet<(i32, i32, i32, i32, i32)> =
+            drawn.iter().filter_map(|(_, it, info, m)| slab(it, info, m).map(|(xd, yd, zd)| (it.x, it.y, it.z + zd, xd, yd))).collect();
         for (index, it, info, model) in drawn {
+            // a sloped roof: drawn whole with its first piece
+            let model = match roofs.get(&index) {
+                Some(Some(whole)) => Some(whole.clone()),
+                Some(None) => continue,
+                None => model,
+            };
+            let model = match (slab(&it, &info, &model), model) {
+                (Some((xd, yd, zd)), Some(m)) => {
+                    let top = it.z + zd;
+                    let has = |x: i32, y: i32| slabs.contains(&(x, y, top, xd, yd));
+                    let sides = (has(it.x + xd, it.y) as u8) | (has(it.x - xd, it.y) as u8) << 1 | (has(it.x, it.y + yd) as u8) << 2 | (has(it.x, it.y - yd) as u8) << 3;
+                    Some(if sides == 0 { m } else { self.inner_model(&m, sides, xd, yd) })
+                }
+                (_, model) => model,
+            };
+            if let Some(&(_, trunk, tinfo)) = crowns.get(&index) {
+                self.add_crown(&mut list, shapes, &proj, quarter, index, &it, &info, &trunk, &tinfo);
+                continue;
+            }
             match model.as_ref() {
-                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, scene.pal, &proj),
-                _ => self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref()),
+                Some(m) if matches!(**m, Model::Cubes(..)) => list.add_cubes(m, index, &it, &info, &proj, &self.placed),
+                _ => {
+                    let top = ceilings.get(&index).map_or(i32::MAX, |&c| c - it.z);
+                    self.add_board(&mut list, shapes, scene, &proj, quarter, index, &it, &info, model.as_deref(), top)
+                }
             }
         }
+        list.place_pending(scene.pal, &proj, &mut self.placed);
         if crate::debug::env().trace {
-            let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].len(), _ => 0 }).sum();
+            let cubes: usize = list.jobs.iter().map(|j| match j { Job::Cubes { slot, .. } => list.cubes[*slot].0.len(), _ => 0 }).sum();
             eprintln!("turned picture: {} items, {cubes} cubes, {} models cached", list.painted.len(), self.models.len());
         }
 
-        // 3. drawn in bands of rows, one per processor core
+        // 3. drawn in bands of rows, one per processor core (where the
+        // Avatar is hidden, his outline shows him: see silhouette.rs)
         self.paint_bands(surf, &list, scene.pal, slant);
-        fill_gaps(surf, &self.ids);
+        // (people are not mirrored into the gaps)
+        let person = |id: u32| scene.items.get(id as usize - 1).is_some_and(|it| it.is_actor());
+        fill_gaps(surf, &self.ids, &person);
         list.painted
     }
 
@@ -414,7 +477,9 @@ impl TurnView {
     fn visible(&mut self, proj: &Projection, scene: &Scene, shapes: &mut Shapes, (w, h): (i32, i32)) -> Vec<(usize, Item, ShapeInfo, Option<Rc<Model>>)> {
         let (cx, cy, _) = proj.xf.cam;
         let reach = 2 * w + 4 * h + 2048;
-        let mut drawn = Vec::new();
+        let mut near = Vec::new();
+        let mut missing: Vec<((u32, u32, bool), ShapeInfo)> = Vec::new();
+        let mut asked = crate::hash::HashSet::default();
         for (index, it) in scene.items.iter().enumerate() {
             if !it.in_world() || (scene.hide != 0 && it.id == scene.hide) || (it.x - cx).abs() > reach || (it.y - cy).abs() > reach {
                 continue;
@@ -426,6 +491,35 @@ impl TurnView {
             if scene.z_limit.is_some_and(|limit| it.z >= limit && !info.draw) {
                 continue;
             }
+            // (the lamps light the ground themselves: no painted pools of
+            // light, the floor slabs plain)
+            if scene.plain_floor && it.shape == crate::view::PAINTED_LAMP_LIGHT {
+                continue;
+            }
+            let mut it = *it;
+            if scene.plain_floor {
+                it.frame = crate::view::plain_floor_frame(it.shape, it.frame);
+            }
+            let key = (it.shape, it.frame, it.flags & FLG_FLIPPED != 0);
+            if !it.is_actor() && !self.models.contains_key(&key) && asked.insert(key) {
+                missing.push((key, info));
+            }
+            near.push((index, it, info));
+        }
+        // the models not made yet (the first turned picture at a place
+        // needs hundreds): built side by side on all cores
+        if !missing.is_empty() {
+            let loaded: Vec<_> = missing.into_iter().filter_map(|(key, info)| shapes.get(key.0).map(|s| (key, info, s))).collect();
+            let work: Vec<_> = loaded.iter().map(|(key, info, s)| (&**s, *info, *key)).collect();
+            let built = crate::pool::map(work, |(s, info, (shape, frame, flipped))| build_model(s, &info, shape, frame, flipped));
+            for ((key, ..), model) in loaded.iter().zip(built) {
+                if let Some(model) = model {
+                    self.models.insert(*key, Rc::new(model));
+                }
+            }
+        }
+        let mut drawn = Vec::new();
+        for (index, it, info) in near {
             let flipped = it.flags & FLG_FLIPPED != 0;
             let model = if it.is_actor() {
                 None
@@ -443,7 +537,7 @@ impl TurnView {
             if ax < -margin || ax > w as f32 + margin || ay < -margin || ay > h as f32 + margin {
                 continue;
             }
-            drawn.push((index, *it, info, model));
+            drawn.push((index, it, info, model));
         }
         drawn
     }
@@ -451,7 +545,7 @@ impl TurnView {
     /// Adds an upright thing (a person, a tree, a lamp) to the draw list:
     /// people turn with the view, everything else is mirrored every other
     /// quarter turn.
-    fn add_board(&mut self, list: &mut DrawList, shapes: &mut Shapes, scene: &Scene, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, model: Option<&Model>) {
+    fn add_board(&mut self, list: &mut DrawList, shapes: &mut Shapes, scene: &Scene, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, model: Option<&Model>, top: i32) {
         let id = index as u32 + 1;
         let flipped = it.flags & FLG_FLIPPED != 0;
         let (frame, mirror) = if it.is_actor() {
@@ -488,17 +582,15 @@ impl TurnView {
         let oy = fy.round() as i32 + offset.1;
         let foot = fy.round() as i32;
         let Some(shape) = shapes.get(it.shape) else { return };
-        if shape.frames.get(frame as usize).is_none() {
-            return;
-        }
-        list.boards.push((shape, frame as usize));
-        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, bias: 0.0, id, trans: info.translucent });
+        let Some(pic) = stand_in(&shape, frame as usize, info) else { return };
+        list.boards.push((shape, pic));
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top, bias: 0.0, id, trans: info.translucent });
         // the weapon in the Avatar's hand, just in front of him
         if let Some((_, oshape, oframe, odx, ody)) = scene.overlay.filter(|o| o.0 == index) {
             if let Some(os) = shapes.get(oshape) {
                 if os.frames.get(oframe as usize).is_some() {
                     list.boards.push((os, oframe as usize));
-                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, bias: 1.0, id, trans: false });
+                    list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox: ox + odx, oy: oy + ody, mirror: false, base, foot, top, bias: 1.0, id, trans: false });
                 }
             }
         }
@@ -513,9 +605,18 @@ impl TurnView {
         let band = ((h + cores - 1) / cores).max(1);
         let chunk = (band * w) as usize;
         // only plain data goes to the workers (the list also holds Rc's)
-        let (frames, jobs, cubes, spans) = (&frames, &list.jobs[..], &list.cubes[..], &list.spans[..]);
+        let (frames, jobs, cubes) = (&frames, &list.jobs[..], &list.cubes[..]);
         let Self { depth, ids, behind, .. } = self;
         let parts: Vec<_> = surf.pixels.chunks_mut(chunk).zip(depth.chunks_mut(chunk)).zip(ids.chunks_mut(chunk)).zip(behind.chunks_mut(chunk)).collect();
+        // the solid things nearest first: then much of what lies behind is
+        // found hidden as a whole and left out (floors under a roof)
+        let all: Vec<usize> = (0..jobs.len()).collect();
+        let mut near_first = all.clone();
+        let near = |j: &Job| match *j {
+            Job::Cubes { slot, ad, .. } => ad + cubes[slot].2 .2,
+            Job::Board { base, .. } => base + 10_000.0,
+        };
+        near_first.sort_by(|&a, &b| near(&jobs[b]).total_cmp(&near(&jobs[a])));
         crate::pool::each(parts, |b, (((pixels, depth), ids), behind)| {
             let y0 = b as i32 * band;
             let y1 = (y0 + band).min(h);
@@ -524,10 +625,20 @@ impl TurnView {
             // Translucent things (the glow of a lamp on the floor) go over
             // what is drawn, once all the solid things are there.
             for pass_trans in [false, true] {
-                for job in jobs.iter().filter(|j| j.translucent() == pass_trans) {
+                let order: &[usize] = if pass_trans { &all } else { &near_first };
+                for job in order.iter().map(|&i| &jobs[i]).filter(|j| j.translucent() == pass_trans) {
                     match *job {
-                        Job::Cubes { slot, ax, ay, ad, id, trans } => band.cubes(&cubes[slot], spans[slot], (ax, ay, ad), id, trans, slant),
-                        Job::Board { pic, ox, oy, mirror, base, foot, bias, id, trans } => band.board(frames[pic], (ox, oy), mirror, base, foot, bias, id, trans),
+                        Job::Cubes { slot, ax, ay, ad, id, trans } => {
+                            // all of it behind what is already there: left out
+                            let (left, right, nearest) = cubes[slot].2;
+                            let (lo, hi) = cubes[slot].1;
+                            let area = (ax + left, ay + lo, ax + right, ay + hi);
+                            if !trans && band.hidden(area, ad + nearest) {
+                                continue;
+                            }
+                            band.cubes(&cubes[slot].0, cubes[slot].3, cubes[slot].1, (ax, ay, ad), id, trans, slant)
+                        }
+                        Job::Board { pic, ox, oy, mirror, base, foot, top, bias, id, trans } => band.board(frames[pic], (ox, oy), mirror, base, foot, top, bias, id, trans),
                     }
                 }
             }
@@ -548,7 +659,7 @@ impl Grid {
     /// Samples a frame for a box of size `(xd, yd, zd)`; also returns
     /// which of the frame's pixels the cubes cover. `reach`: how far
     /// around a cube's pixel to look for a drawn one.
-    fn sample(f: &Frame, flipped: bool, (xd, yd, zd): (i32, i32, i32), reach: i32) -> (Grid, Vec<bool>) {
+    fn sample(f: &Frame, flipped: bool, (xd, yd, zd): (i32, i32, i32), reach: i32, no_black: bool) -> (Grid, Vec<bool>) {
         let mut covered = vec![false; (f.width * f.height).max(0) as usize];
         let (nx, ny, nz) = ((xd / XY).max(1), (yd / XY).max(1), (zd / Z).max(1));
         let mut grid = Grid { nx, ny, nz, cells: vec![None; (nx * ny * nz) as usize] };
@@ -570,7 +681,7 @@ impl Grid {
                     grid.cells[i] = around.iter().find_map(|&(ddx, ddy)| {
                         let (col, row) = frame_pixel(f, flipped, sx + ddx, sy + ddy)?;
                         let c = f.pixels[(row * f.width + col) as usize];
-                        (c != TRANSPARENT).then_some(c as u8)
+                        (c != TRANSPARENT && !(no_black && c == BLACK)).then_some(c as u8)
                     });
                 }
             }
@@ -617,27 +728,75 @@ impl Grid {
         self.cells[self.index(mx, my, kz)]
     }
 
+    /// The highest cube of a column.
+    fn top(&self, kx: i32, ky: i32) -> Option<i32> {
+        (0..self.nz).rev().find(|&kz| self.filled(kx, ky, kz))
+    }
+
     /// The model made of the cubes; only the cubes on the outside can
-    /// ever be seen.
-    fn cubes(&self, xd: i32, yd: i32) -> Model {
+    /// ever be seen. `land`: a block one walks on.
+    fn cubes(&self, xd: i32, yd: i32, land: bool) -> Model {
         let mut cubes = Vec::new();
         for kz in 0..self.nz {
             for ky in 0..self.ny {
                 for kx in 0..self.nx {
                     let Some(colour) = self.cells[self.index(kx, ky, kz)] else { continue };
-                    let outside = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+                    // (open only below: the view always looks down, the
+                    // underside of a floor is never seen)
+                    let outside = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)]
                         .iter()
                         .any(|&(a, b, c)| !self.filled(kx + a, ky + b, kz + c));
                     if !outside {
                         continue;
                     }
                     let colour = if self.seen(kx, ky, kz) { colour } else { self.mirrored(kx, ky, kz).unwrap_or(colour) };
+                    // the edges of a floor block's top: the pictures have a
+                    // light border there, which the next block hid in the
+                    // original (and the front edges' middles fall on the
+                    // line where the top turns into the sides); turned, they
+                    // made a grid of light lines: the top's colour from
+                    // further inside instead (not on small things: a table
+                    // keeps its rim)
+                    let colour = match self.top(kx, ky) {
+                        Some(t) if t == kz && land && kz > 0 && xd >= 64 && yd >= 64 && (kx <= 1 || ky <= 1 || kx >= self.nx - 2 || ky >= self.ny - 2) => {
+                            let inward = |k: i32, n: i32| if k <= 1 { 2.min(n - 1) } else if k >= n - 2 { (n - 3).max(0) } else { k };
+                            let (ix, iy) = (inward(kx, self.nx), inward(ky, self.ny));
+                            self.top(ix, iy).filter(|&it| it == kz).and_then(|_| self.cells[self.index(ix, iy, kz)]).unwrap_or(colour)
+                        }
+                        _ => colour,
+                    };
                     cubes.push(Cube { dx: (kx * XY - xd) as i16, dy: (ky * XY - yd) as i16, dz: (kz * Z) as i16, colour });
                 }
             }
         }
         Model::Cubes(cubes)
     }
+}
+
+/// The picture to show turned for frame `frame` of a shape: itself, but
+/// for one all of one colour (the black pieces of rock that cover what
+/// lies beyond, meant to be seen only from the front: turned they stood
+/// as a black wall) the rock of another frame about as large. Only for
+/// tall things: black ground is the dark beyond the map, and stays.
+fn stand_in(s: &Shape, frame: usize, info: &ShapeInfo) -> Option<usize> {
+    let f = s.frames.get(frame)?;
+    if info.z * 8 < 24 || !one_colour(f) {
+        return Some(frame);
+    }
+    let off = |o: &Frame| (o.width - f.width).abs() + (o.height - f.height).abs();
+    Some(s.frames.iter().enumerate().filter(|(_, o)| off(o) <= 8 && !one_colour(o)).min_by_key(|(_, o)| off(o)).map_or(frame, |(i, _)| i))
+}
+
+/// Is a picture all of one colour (but for a few pixels)?
+fn one_colour(f: &Frame) -> bool {
+    let mut seen = f.pixels.iter().filter(|&&c| c != TRANSPARENT);
+    let Some(&first) = seen.next() else { return false };
+    let (mut same, mut all) = (1usize, 1usize);
+    for &c in seen {
+        all += 1;
+        same += (c == first) as usize;
+    }
+    all >= 64 && same * 100 >= all * 98
 }
 
 /// The pixel (column, row) of a frame at a position relative to its
@@ -653,6 +812,72 @@ fn frame_pixel(f: &Frame, flipped: bool, sx: i32, sy: i32) -> Option<(i32, i32)>
 fn board_offset(xd: i32, yd: i32) -> (i32, i32) {
     let (fx, fy) = (-xd / 2, -yd / 2);
     (-(fx - fy).div_euclid(4), -(fx + fy).div_euclid(8))
+}
+
+/// The pictures of tree tops (found by looking at the maps). A tree is a
+/// trunk (one or two pieces) with one or two tops laid beside it, where
+/// their pictures fall onto the trunk in the original view; turned, each
+/// top lay flat over its own place and the branches stuck out sideways.
+/// The street lamps are the same: a post with the lamps on their arms
+/// laid on top of it beside its middle.
+/// (top, what it stands on: 57 the dark tree tops in pieces, 199 the
+/// light one in one piece, on trunk pieces 56; 690 lamp heads on posts 67)
+const HUNG: [(u32, u32); 3] = [(57, 56), (199, 56), (690, 67)];
+
+/// For each tree top among the things drawn: the trunk it hangs on (its
+/// index, the trunk and its info). The trunk is the piece whose top
+/// reaches up to the tree top and whose middle and top the top's picture
+/// covers in the original view, the nearest to the picture's middle.
+fn tree_tops(shapes: &mut Shapes, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<usize, (usize, Item, ShapeInfo)> {
+    let mut out = HashMap::default();
+    let hung = |shape: u32| HUNG.iter().any(|h| h.0 == shape);
+    for (index, it, info, _) in drawn.iter().filter(|d| hung(d.1.shape)) {
+        let Some(shape) = shapes.get(it.shape) else { continue };
+        let Some(pic) = stand_in(&shape, it.frame as usize, info) else { continue };
+        let f = &shape.frames[pic];
+        // the picture's columns in the original view
+        let ax = (it.x - it.y) / 4;
+        let (left, right) = if it.flags & FLG_FLIPPED != 0 { (ax + f.xoff - f.width, ax + f.xoff) } else { (ax - f.xoff, ax - f.xoff + f.width) };
+        let mid = (left + right) / 2;
+        // and its rows
+        let upper = (it.x + it.y) / 8 - it.z - f.yoff;
+        let lower = upper + f.height;
+        let trunk = drawn
+            .iter()
+            .filter(|(_, t, _, _)| HUNG.contains(&(it.shape, t.shape)))
+            .filter_map(|(i, t, ti, _)| {
+                let (xd, yd, zd) = ti.footpad(t.flags & FLG_FLIPPED != 0);
+                let (cx, cy) = (t.x - xd / 2, t.y - yd / 2);
+                let tx = (cx - cy) / 4;
+                let ty = (cx + cy) / 8 - t.z - zd;
+                let fits = t.z < it.z && t.z + zd >= it.z - 32 && tx > left + 8 && tx < right - 8 && ty >= upper && ty <= lower + 16;
+                fits.then(|| ((tx - mid).abs() + (t.z + zd - it.z).abs(), *i, *t, *ti))
+            })
+            .min_by_key(|c| c.0);
+        if let Some((_, i, t, ti)) = trunk {
+            out.insert(*index, (i, t, ti));
+        }
+    }
+    // the side pieces of a top (beside the trunk) hang on the trunk of the
+    // piece next to them at the same height
+    let mut sides = Vec::new();
+    for (index, it, ..) in drawn.iter().filter(|d| hung(d.1.shape) && !out.contains_key(&d.0)) {
+        let next = drawn
+            .iter()
+            .filter(|(i, t, ..)| t.shape == it.shape && out.contains_key(i) && (t.z - it.z).abs() <= 16)
+            .map(|(i, t, ..)| ((t.x - it.x).abs().max((t.y - it.y).abs()), *i))
+            .filter(|&(far, _)| far <= 256)
+            .min();
+        if let Some((_, i)) = next {
+            sides.push((*index, out[&i]));
+        }
+    }
+    out.extend(sides);
+    if crate::debug::env().trace {
+        let tops = drawn.iter().filter(|d| hung(d.1.shape)).count();
+        eprintln!("tree tops: {} of {tops} on their trunks", out.len());
+    }
+    out
 }
 
 /// A thing that is drawn as a flat picture standing upright.
@@ -709,7 +934,7 @@ enum Job {
     /// in the view and its depth.
     Cubes { slot: usize, ax: f32, ay: f32, ad: f32, id: u32, trans: bool },
     /// An upright picture (`pic` in `DrawList::boards`).
-    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, bias: f32, id: u32, trans: bool },
+    Board { pic: usize, ox: i32, oy: i32, mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool },
 }
 
 impl Job {
@@ -724,39 +949,77 @@ impl Job {
 #[derive(Default)]
 struct DrawList {
     jobs: Vec<Job>,
-    /// Per model drawn as cubes: its cubes in the view relative to the
-    /// item (x, y, depth, colour) ...
-    cubes: Vec<Vec<(f32, f32, f32, u32)>>,
-    /// ... the rows they reach ...
-    spans: Vec<(f32, f32)>,
+    /// Per model drawn as cubes: its cubes on screen (see `Placed`) ...
+    cubes: Vec<PlacedCubes>,
     /// ... and which model is where in these lists.
     slots: HashMap<*const Model, usize>,
+    /// The models whose cubes are still to be put on screen: their slot,
+    /// the model, translucent or not.
+    pending: Vec<(usize, Rc<Model>, bool)>,
     /// The pictures of the upright things: shape and frame.
     boards: Vec<(Rc<Shape>, usize)>,
     painted: Vec<Painted>,
 }
 
 impl DrawList {
+    /// Puts the cubes of the models met for the first time at this angle
+    /// on screen, side by side on all cores (while the view turns, every
+    /// picture has a new angle), and keeps them for the next picture.
+    fn place_pending(&mut self, pal: &Palette, proj: &Projection, kept: &mut Placed) {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return;
+        }
+        // by rows: each band of the picture finds its own at once (not
+        // while the view turns: kept only for one picture then)
+        let sorted = (proj.xf.angle / 90.0).fract().abs() <= 0.01;
+        let work: Vec<(&[Cube], bool)> = pending.iter().map(|(_, m, trans)| (if let Model::Cubes(c) = &**m { &c[..] } else { &[][..] }, *trans)).collect();
+        let done = crate::pool::map(work, |(cubes, trans)| {
+            let mut placed: Vec<_> = cubes
+                .iter()
+                .map(|q| {
+                    let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
+                    let colour = if trans { q.colour as u32 } else { pal.colors[q.colour as usize] };
+                    (sx, sy, d, colour)
+                })
+                .collect();
+            if sorted {
+                placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+            }
+            let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+            let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+            // (also the columns they reach, and the nearest)
+            let left = placed.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+            let right = placed.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+            let nearest = placed.iter().map(|p| p.2).fold(f32::MIN, f32::max);
+            (placed, (lo - 2.0, hi + 4.0), (left - 2.0, right + 4.0, nearest), sorted)
+        });
+        for ((slot, model, trans), p) in pending.into_iter().zip(done) {
+            let p: PlacedCubes = std::sync::Arc::new(p);
+            kept.models.insert((Rc::as_ptr(&model), trans), (model, p.clone()));
+            self.cubes[slot] = p;
+        }
+    }
+
     /// Adds an item drawn as cubes; the cubes of a model are put on
     /// screen once for all items using it.
-    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, pal: &Palette, proj: &Projection) {
-        let Model::Cubes(cubes) = &**model else { return };
+    fn add_cubes(&mut self, model: &Rc<Model>, index: usize, it: &Item, info: &ShapeInfo, proj: &Projection, kept: &Placed) {
+        if !matches!(**model, Model::Cubes(..)) {
+            return;
+        }
         let key = Rc::as_ptr(model);
         let slot = match self.slots.get(&key) {
             Some(&slot) => slot,
             None => {
-                let placed: Vec<_> = cubes
-                    .iter()
-                    .map(|q| {
-                        let (sx, sy, d) = proj.offset(q.dx as f32 + XY as f32 / 2.0, q.dy as f32 + XY as f32 / 2.0, q.dz as f32 + Z as f32 / 2.0);
-                        let colour = if info.translucent { q.colour as u32 } else { pal.colors[q.colour as usize] };
-                        (sx, sy, d, colour)
-                    })
-                    .collect();
-                let lo = placed.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-                let hi = placed.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+                let placed = match kept.models.get(&(key, info.translucent)) {
+                    Some((_, p)) => p.clone(),
+                    None => {
+                        // put on screen later, all at once (`place_pending`)
+                        self.pending.push((self.cubes.len(), model.clone(), info.translucent));
+                        std::sync::Arc::new((Vec::new(), (0.0, 0.0), (0.0, 0.0, 0.0), true))
+                    }
+                };
                 self.cubes.push(placed);
-                self.spans.push((lo - 2.0, hi + 4.0));
                 self.slots.insert(key, self.cubes.len() - 1);
                 self.cubes.len() - 1
             }
@@ -785,11 +1048,30 @@ struct Band<'a> {
 
 impl Band<'_> {
     /// The index of a pixel of the band.
+    #[inline(always)]
     fn at(&self, px: i32, py: i32) -> Option<usize> {
         (px >= 0 && py >= self.y0 && px < self.w && py < self.y1).then(|| ((py - self.y0) * self.w + px) as usize)
     }
 
+    /// Is everything in the rectangle (x0, y0, x1, y1) of the picture
+    /// already nearer than `d` (and drawn)?
+    fn hidden(&self, (x0, y0, x1, y1): (f32, f32, f32, f32), d: f32) -> bool {
+        let (xa, xb) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(self.w));
+        let (ya, yb) = ((y0.floor() as i32).max(self.y0), (y1.ceil() as i32).min(self.y1));
+        if xa >= xb || ya >= yb {
+            return true;
+        }
+        for yy in ya..yb {
+            let row = ((yy - self.y0) * self.w) as usize;
+            if self.depth[row + xa as usize..row + xb as usize].iter().any(|&p| p <= d) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A solid pixel, if nothing nearer is there.
+    #[inline(always)]
     fn plot(&mut self, px: i32, py: i32, d: f32, colour: u32, id: u32) {
         let Some(p) = self.at(px, py) else { return };
         if d > self.depth[p] {
@@ -827,23 +1109,53 @@ impl Band<'_> {
 
     /// The cubes of a model placed at `(ax, ay)` with depth `ad`; `span`:
     /// the rows they reach relative to it.
-    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool) {
+    fn cubes(&mut self, cubes: &[(f32, f32, f32, u32)], sorted: bool, (lo, hi): (f32, f32), (ax, ay, ad): (f32, f32, f32), id: u32, trans: bool, slant: bool) {
         // nothing of it in this band?
         if ay + hi < self.y0 as f32 || ay + lo >= self.y1 as f32 {
             return;
         }
         let (cw, ch) = if slant { (3, 3) } else { (2, 3) };
-        for &(ox, oy, od, colour) in cubes {
+        // (the cubes are sorted by rows: only those reaching this band)
+        let (first, last) = if sorted {
+            (cubes.partition_point(|c| c.1 < self.y0 as f32 - ay - ch as f32 - 1.0), cubes.partition_point(|c| c.1 < self.y1 as f32 - ay + 2.0))
+        } else {
+            (0, cubes.len())
+        };
+        for &(ox, oy, od, colour) in &cubes[first..last.max(first)] {
             let py = (ay + oy).floor() as i32 - 1;
             if py + ch <= self.y0 || py >= self.y1 {
                 continue;
             }
             let px = (ax + ox).floor() as i32 - 1;
             let d = ad + od;
+            // the common case (solid): straight into the band
+            if !trans {
+                let (xa, xb) = (px.max(0), (px + cw).min(self.w));
+                for yy in py.max(self.y0)..(py + ch).min(self.y1) {
+                    let row = ((yy - self.y0) * self.w) as usize;
+                    for xx in xa..xb {
+                        let p = row + xx as usize;
+                        if d > self.depth[p] {
+                            if self.ids[p] != id {
+                                self.behind[p] = self.ids[p];
+                            }
+                            self.depth[p] = d;
+                            self.ids[p] = id;
+                            self.pixels[p] = colour;
+                        } else if self.ids[p] != id && self.behind[p] == 0 {
+                            self.behind[p] = id;
+                        }
+                    }
+                }
+                continue;
+            }
             for yy in py..py + ch {
                 for xx in px..px + cw {
-                    if !trans {
-                        self.plot(xx, yy, d, colour, id);
+                    if self.xform[colour as usize].3 == 0 {
+                        // a colour of a translucent thing that is not mixed
+                        // (the wooden screens in the mausoleum): solid, as
+                        // in the original
+                        self.plot(xx, yy, d, self.colours[colour as usize], id);
                     } else if (xx + yy) & 1 == 0 {
                         // the original's glow is dithered: every other pixel
                         self.mix(xx, yy, d, colour, id);
@@ -854,13 +1166,15 @@ impl Band<'_> {
     }
 
     /// An upright picture with its anchor at `(ox, oy)`.
-    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, bias: f32, id: u32, trans: bool) {
-        let top = oy - f.yoff;
-        if top + f.height <= self.y0 || top >= self.y1 {
+    fn board(&mut self, f: &Frame, (ox, oy): (i32, i32), mirror: bool, base: f32, foot: i32, top: i32, bias: f32, id: u32, trans: bool) {
+        let top_row = oy - f.yoff;
+        if top_row + f.height <= self.y0 || top_row >= self.y1 {
             return;
         }
-        for row in (self.y0 - top).max(0)..(self.y1 - top).min(f.height) {
-            let py = top + row;
+        // nothing above the ceiling (`top` over the foot)
+        let first = foot.saturating_sub(top).saturating_sub(top_row).max(0);
+        for row in (self.y0 - top_row).max(first)..(self.y1 - top_row).min(f.height) {
+            let py = top_row + row;
             // higher up on the board is higher up in the world; what
             // reaches below the box (a lantern's post) stands in front
             let d = base + 8.0 * (foot - py).abs() as f32 + bias;
@@ -880,11 +1194,399 @@ impl Band<'_> {
     }
 }
 
+impl TurnView {
+    /// Is a shape and frame a piece of a sloped roof: marked as roof, flat
+    /// (no height in the game's data, a flat picture): the slope is only
+    /// painted on it, with the ridges from the corners to the middle.
+    fn is_roof_piece(&mut self, shapes: &mut Shapes, it: &Item, info: &ShapeInfo) -> bool {
+        if !info.roof {
+            return false;
+        }
+        let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        if zd != 0 || xd < 32 || yd < 32 {
+            return false;
+        }
+        let key = (it.shape, it.frame);
+        if let Some(&known) = self.roof_piece.get(&key) {
+            return known;
+        }
+        // (flat on screen too: a roof drawn with height is left as it is)
+        let flat = shapes.get(it.shape).and_then(|s| s.frames.get(it.frame as usize).map(|f| f.height)).is_some_and(|fh| fh <= (xd + yd) / 8 + 2);
+        let piece = flat && !info.translucent && xd >= 64 && yd >= 64;
+        if crate::debug::env().models {
+            eprintln!("roof piece? shape {} frame {} box {xd}x{yd}: {piece}", it.shape, it.frame);
+        }
+        self.roof_piece.insert(key, piece);
+        piece
+    }
+
+    /// Does a room lie under a flat piece: the floor under its middle a
+    /// storey lower (not a carpet on the floor, not the ground itself).
+    fn over_room(&mut self, scene: &Scene, it: &Item, info: &ShapeInfo) -> bool {
+        let key = (it.id, it.x, it.y, it.z);
+        if let Some(&known) = self.roof_hollow.get(&key) {
+            return known;
+        }
+        let (xd, yd, _) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        let (mx, my) = (it.x - xd / 2, it.y - yd / 2);
+        let floor = scene.items.iter().filter(|o| o.in_world() && o.z < it.z && o.id != it.id).filter_map(|o| {
+            let oi = scene.infos.get(o.shape as usize)?;
+            let (oxd, oyd, ozd) = oi.footpad(o.flags & FLG_FLIPPED != 0);
+            (oi.land && mx < o.x && mx >= o.x - oxd && my < o.y && my >= o.y - oyd).then_some(o.z + ozd)
+        }).max();
+        let hollow = floor.is_some_and(|top| top <= it.z - ROOM_MIN);
+        if self.roof_hollow.len() > 20_000 {
+            self.roof_hollow.clear();
+        }
+        self.roof_hollow.insert(key, hollow);
+        hollow
+    }
+
+    /// Sloped roofs: their pieces lie flat at the height of the eaves and
+    /// the slope is only painted on them; turned, the painting looked
+    /// wrong. The pieces lying side by side at one height are made one
+    /// roof: each spot rises with its distance from the nearest edge (the
+    /// ridge in the middle, hips at the corners, where the paintings have
+    /// them), coloured from the pictures put together as in the original.
+    /// Returns per item index: the whole roof (for its frontmost piece) or
+    /// None (the other pieces).
+    fn roofs(&mut self, scene: &Scene, drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)], shapes: &mut Shapes, (w, h): (i32, i32)) -> HashMap<usize, Option<Rc<Model>>> {
+        let mut out = HashMap::default();
+        // every piece near the view (also those just outside it: the roof
+        // must not change shape while the view moves)
+        let on_screen: Vec<usize> = drawn.iter().map(|d| d.0).collect();
+        let mut seeds = Vec::new();
+        for (index, it, info, _) in drawn {
+            if self.is_roof_piece(shapes, it, info) && self.over_room(scene, it, info) {
+                seeds.push((*index, *it, *info));
+            }
+        }
+        if seeds.is_empty() {
+            return out;
+        }
+        let reach = 2 * w + 4 * h + 2048;
+        let (mx, my) = (seeds[0].1.x, seeds[0].1.y);
+        let mut pieces: Vec<(usize, Item, ShapeInfo)> = Vec::new();
+        for (index, it) in scene.items.iter().enumerate() {
+            if !it.in_world() || (it.x - mx).abs() > reach || (it.y - my).abs() > reach || it.flags & FLG_INVISIBLE != 0 {
+                continue;
+            }
+            if scene.z_limit.is_some_and(|limit| it.z >= limit) {
+                continue;
+            }
+            let Some(info) = scene.infos.get(it.shape as usize).copied() else { continue };
+            if self.is_roof_piece(shapes, it, &info) && self.over_room(scene, it, &info) {
+                pieces.push((index, *it, info));
+            }
+        }
+        // pieces touching at the same height belong together
+        let n = pieces.len();
+        let mut group: Vec<usize> = (0..n).collect();
+        fn root(g: &mut [usize], mut i: usize) -> usize {
+            while g[i] != i {
+                g[i] = g[g[i]];
+                i = g[i];
+            }
+            i
+        }
+        let bounds = |p: &(usize, Item, ShapeInfo)| {
+            let (xd, yd, _) = p.2.footpad(p.1.flags & FLG_FLIPPED != 0);
+            (p.1.x - xd, p.1.y - yd, p.1.x, p.1.y)
+        };
+        for a in 0..n {
+            for b in a + 1..n {
+                let (pa, pb) = (&pieces[a], &pieces[b]);
+                if pa.1.z != pb.1.z {
+                    continue;
+                }
+                let (ax0, ay0, ax1, ay1) = bounds(pa);
+                let (bx0, by0, bx1, by1) = bounds(pb);
+                if ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1 {
+                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                    group[ra] = rb;
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
+        for i in 0..n {
+            let g = root(&mut group, i);
+            groups.entry(g).or_default().push(i);
+        }
+        for members in groups.values() {
+            let members: Vec<(usize, Item, ShapeInfo)> = members.iter().map(|&i| pieces[i]).collect();
+            if !members.iter().any(|m| on_screen.contains(&m.0)) {
+                continue;
+            }
+            // the frontmost piece carries the roof
+            let Some(anchor) = members.iter().max_by_key(|m| (m.1.x + m.1.y, m.0)).copied() else { continue };
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for m in &members {
+                    (m.1.id, m.1.x, m.1.y, m.1.z, m.1.shape, m.1.frame, m.1.flags & FLG_FLIPPED).hash(&mut hasher);
+                }
+                hasher.finish()
+            };
+            let model = match self.roof_models.get(&key) {
+                Some(m) => m.clone(),
+                None => {
+                    let Some(m) = roof_model(&members, &anchor.1, shapes) else { continue };
+                    if self.roof_models.len() > 400 {
+                        self.roof_models.clear();
+                        self.placed.models.clear();
+                    }
+                    let m = Rc::new(m);
+                    self.roof_models.insert(key, m.clone());
+                    m
+                }
+            };
+            for m in &members {
+                out.insert(m.0, if m.0 == anchor.0 { Some(model.clone()) } else { None });
+            }
+        }
+        out
+    }
+}
+
+/// How far a floor must lie under a roof piece for a room under it.
+const ROOM_MIN: i32 = 32;
+
+/// How steep the roofs are made (height per distance from the eaves).
+const ROOF_SLOPE: f32 = 0.25;
+
+/// A sloped roof as cubes (see `TurnView::roofs`), relative to `anchor`.
+fn roof_model(members: &[(usize, Item, ShapeInfo)], anchor: &Item, shapes: &mut Shapes) -> Option<Model> {
+    let fl = |it: &Item| it.flags & FLG_FLIPPED != 0;
+    let mut pics = Vec::new();
+    for m in members {
+        let s = shapes.get(m.1.shape)?;
+        pics.push((m.1, m.2, s));
+    }
+    let x0 = pics.iter().map(|p| p.0.x - p.1.footpad(fl(&p.0)).0).min()?;
+    let y0 = pics.iter().map(|p| p.0.y - p.1.footpad(fl(&p.0)).1).min()?;
+    let x1 = pics.iter().map(|p| p.0.x).max()?;
+    let y1 = pics.iter().map(|p| p.0.y).max()?;
+    let z = anchor.z;
+    let (nx, ny) = ((x1 - x0) / XY, (y1 - y0) / XY);
+    if nx <= 0 || ny <= 0 || nx * ny > 200_000 {
+        return None;
+    }
+    let mut inside = vec![false; (nx * ny) as usize];
+    for p in &pics {
+        let (xd, yd, _) = p.1.footpad(fl(&p.0));
+        for ky in ((p.0.y - yd - y0) / XY).max(0)..((p.0.y - y0) / XY).min(ny) {
+            for kx in ((p.0.x - xd - x0) / XY).max(0)..((p.0.x - x0) / XY).min(nx) {
+                inside[(ky * nx + kx) as usize] = true;
+            }
+        }
+    }
+    let is_in = |kx: i32, ky: i32| kx >= 0 && ky >= 0 && kx < nx && ky < ny && inside[(ky * nx + kx) as usize];
+    // how far (cells) to the nearest edge, straight across
+    let mut dist = vec![0i32; (nx * ny) as usize];
+    for ky in 0..ny {
+        for kx in 0..nx {
+            if !is_in(kx, ky) {
+                continue;
+            }
+            let steps = |dx: i32, dy: i32| (1..).find(|&t| !is_in(kx + dx * t, ky + dy * t)).unwrap_or(1);
+            dist[(ky * nx + kx) as usize] = steps(1, 0).min(steps(-1, 0)).min(steps(0, 1)).min(steps(0, -1));
+        }
+    }
+    // the pictures put together: the colour at a point of the world as
+    // the original shows it (the piece drawn last in front)
+    let mut order: Vec<usize> = (0..pics.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(pics[i].0.x + pics[i].0.y));
+    let colour_at = |px: i32, py: i32, pz: i32| -> Option<u8> {
+        for &i in &order {
+            let (it, _, s) = &pics[i];
+            let f = s.frames.get(it.frame as usize)?;
+            let (rx, ry, rz) = (px - it.x, py - it.y, pz - it.z);
+            let (sx, sy) = ((rx - ry).div_euclid(4), (rx + ry).div_euclid(8) - rz);
+            if let Some((col, row)) = frame_pixel(f, fl(it), sx, sy) {
+                let c = f.pixels[(row * f.width + col) as usize];
+                if c != TRANSPARENT {
+                    return Some(c as u8);
+                }
+            }
+        }
+        None
+    };
+    let middle = |kx: i32, ky: i32| (x0 + kx * XY + XY / 2, y0 + ky * XY + XY / 2);
+    let height = |d: i32| ((d as f32 - 0.5) * XY as f32 * ROOF_SLOPE).round() as i32;
+    let around: Vec<(i32, i32)> = (0..=3).flat_map(ring).collect();
+    let hgt = |kx: i32, ky: i32| if is_in(kx, ky) { height(dist[(ky * nx + kx) as usize]) } else { 0 };
+    let mut cubes = Vec::new();
+    for ky in 0..ny {
+        for kx in 0..nx {
+            if !is_in(kx, ky) {
+                continue;
+            }
+            let hh = hgt(kx, ky).max(0);
+            let (cx, cy) = middle(kx, ky);
+            // (the painting seen from above: where the spot lies on the flat piece)
+            let Some(colour) = around.iter().find_map(|&(dx, dy)| colour_at(cx + dx * 4, cy + dy * 4, z)) else { continue };
+            // down to the lowest neighbour (no gaps where it is steep; the
+            // eaves at the edges)
+            let low = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|&(a, b)| hgt(kx + a, ky + b)).min().unwrap_or(0).min(hh);
+            for dz in low.max(0)..=hh {
+                cubes.push(Cube { dx: (x0 + kx * XY - anchor.x) as i16, dy: (y0 + ky * XY - anchor.y) as i16, dz: dz as i16, colour });
+            }
+        }
+    }
+    Some(Model::Cubes(cubes))
+}
+
+impl TurnView {
+    /// A tree top (see `tree_tops`): its picture standing upright over the
+    /// middle of its trunk, where it is beside it in the original view
+    /// (mirrored with it every other quarter turn), as near as the trunk.
+    #[allow(clippy::too_many_arguments)]
+    fn add_crown(&mut self, list: &mut DrawList, shapes: &mut Shapes, proj: &Projection, quarter: i32, index: usize, it: &Item, info: &ShapeInfo, trunk: &Item, tinfo: &ShapeInfo) {
+        let Some(shape) = shapes.get(it.shape) else { return };
+        let Some(pic) = stand_in(&shape, it.frame as usize, info) else { return };
+        let flipped = it.flags & FLG_FLIPPED != 0;
+        let odd = quarter % 2 == 1;
+        let (xd, yd, _) = tinfo.footpad(trunk.flags & FLG_FLIPPED != 0);
+        let (cx, cy) = (trunk.x - xd / 2, trunk.y - yd / 2);
+        // where the top's picture is beside the trunk's middle on the
+        // original screen
+        let dx = ((it.x - it.y) - (cx - cy)) as f32 / 4.0;
+        let dy = ((it.x + it.y) - (cx + cy)) as f32 / 8.0 - (it.z - trunk.z) as f32;
+        let (fx, fy, _) = proj.point(cx, cy, trunk.z);
+        let ox = if odd { (fx - dx).round() as i32 + 1 } else { (fx + dx).round() as i32 };
+        let oy = (fy + dy).round() as i32;
+        let base = [(0, 0), (xd, 0), (0, yd), (xd, yd)]
+            .iter()
+            .map(|&(a, b)| proj.point(trunk.x - a, trunk.y - b, trunk.z).2)
+            .fold(f32::MIN, f32::max);
+        let foot = fy.round() as i32;
+        let mirror = flipped ^ odd;
+        let id = index as u32 + 1;
+        list.boards.push((shape, pic));
+        list.jobs.push(Job::Board { pic: list.boards.len() - 1, ox, oy, mirror, base, foot, top: i32::MAX, bias: 0.0, id, trans: info.translucent });
+        list.painted.push(Painted { index, sx: ox, sy: oy, shape: it.shape, frame: it.frame, flipped: mirror });
+    }
+
+    /// A floor block's model without the sides `sides` (see `inner`):
+    /// what is left of them is the top layer.
+    fn inner_model(&mut self, m: &Rc<Model>, sides: u8, xd: i32, yd: i32) -> Rc<Model> {
+        let key = (Rc::as_ptr(m), sides);
+        if let Some((_, inner)) = self.inner.get(&key) {
+            return inner.clone();
+        }
+        let Model::Cubes(cubes) = &**m else { return m.clone() };
+        let (nx, ny) = (xd / XY, yd / XY);
+        // the top of each column (the ground is not always even)
+        let mut tops: HashMap<(i16, i16), i16> = HashMap::default();
+        for q in cubes {
+            let t = tops.entry((q.dx, q.dy)).or_insert(q.dz);
+            *t = (*t).max(q.dz);
+        }
+        let kept = cubes
+            .iter()
+            .filter(|q| {
+                let (kx, ky) = ((q.dx as i32 + xd) / XY, (q.dy as i32 + yd) / XY);
+                // what lies against another block: only its top stays
+                let covered = (kx == nx - 1 && sides & 1 != 0) || (kx == 0 && sides & 2 != 0) || (ky == ny - 1 && sides & 4 != 0) || (ky == 0 && sides & 8 != 0);
+                let open = (kx == nx - 1 && sides & 1 == 0) || (kx == 0 && sides & 2 == 0) || (ky == ny - 1 && sides & 4 == 0) || (ky == 0 && sides & 8 == 0);
+                !covered || open || tops.get(&(q.dx, q.dy)) == Some(&q.dz)
+            })
+            .map(|q| Cube { dx: q.dx, dy: q.dy, dz: q.dz, colour: q.colour })
+            .collect();
+        let inner = Rc::new(Model::Cubes(kept));
+        if self.inner.len() > 4000 {
+            self.inner.clear();
+        }
+        self.inner.insert(key, (m.clone(), inner.clone()));
+        inner
+    }
+}
+
+/// People under a floor or roof (a soldier in the hall below the palace
+/// roof): the lowest one above each, by index. Their pictures reach
+/// higher than their box (a halberd); in the original the roof is drawn
+/// over them, turned that part would stick out through it.
+fn ceilings(drawn: &[(usize, Item, ShapeInfo, Option<Rc<Model>>)]) -> HashMap<usize, i32> {
+    let mut found = HashMap::default();
+    for (index, it, info, _) in drawn.iter().filter(|d| d.1.is_actor()) {
+        let (xd, yd, zd) = info.footpad(it.flags & FLG_FLIPPED != 0);
+        let (mx, my) = (it.x - xd / 2, it.y - yd / 2);
+        let above = drawn.iter().filter(|(_, o, oi, m)| {
+            let (oxd, oyd, _) = oi.footpad(o.flags & FLG_FLIPPED != 0);
+            matches!(m.as_deref(), Some(Model::Cubes(..)))
+                && !oi.translucent
+                && o.z >= it.z + zd
+                && (o.x - oxd..o.x).contains(&mx)
+                && (o.y - oyd..o.y).contains(&my)
+        });
+        if let Some(z) = above.map(|d| d.1.z).min() {
+            found.insert(*index, z);
+        }
+    }
+    found
+}
+
+/// Palette index of black (the gaps painted between bones, see `build_model`).
+const BLACK: u16 = 0;
+
+/// Is a picture of something lying on the floor painted with black
+/// between its pieces (bones, rubble): a fifth or more of it black, and
+/// a tenth of that black inside the picture, not at its edge (twigs
+/// along the eaves and plates have a black edge: that stays) - or half
+/// of it black (a heap of skulls in its own shadow).
+fn black_between(f: &Frame) -> bool {
+    let at = |c: i32, r: i32| (c >= 0 && r >= 0 && c < f.width && r < f.height).then(|| f.pixels[(r * f.width + c) as usize]);
+    let (mut drawn, mut black, mut inner) = (0, 0, 0);
+    for r in 0..f.height {
+        for c in 0..f.width {
+            match at(c, r) {
+                Some(TRANSPARENT) | None => continue,
+                Some(BLACK) => {
+                    black += 1;
+                    inner += [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().all(|&(dx, dy)| at(c + dx, r + dy).is_some_and(|p| p != TRANSPARENT)) as i32;
+                }
+                Some(_) => {}
+            }
+            drawn += 1;
+        }
+    }
+    drawn > 0 && black * 5 >= drawn && (inner * 10 >= black || black * 2 >= drawn)
+}
+
+/// The colour the sides never drawn get (per 100 of the brightness).
+const EARTH: (u32, u32, u32) = (118, 98, 72);
+
+/// The colour (per 100 of the brightness, as `EARTH`) of the side never
+/// drawn below row `start` of column `x`: that of the few pixels above
+/// it, or earth where they are green (grass on a bank).
+fn side_tint(surf: &Surface, ids: &[u32], x: i32, start: i32) -> (u32, u32, u32) {
+    let w = surf.width;
+    let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+    for yy in (start - 4).max(0)..start {
+        let i = (yy * w + x) as usize;
+        if ids[i] != 0 {
+            let c = surf.pixels[i];
+            r += c >> 16 & 0xFF;
+            g += c >> 8 & 0xFF;
+            b += c & 0xFF;
+        }
+    }
+    let luma = (30 * r + 59 * g + 11 * b) / 100;
+    if luma == 0 || (g * 10 > r * 11 && g * 10 > b * 11) {
+        return EARTH;
+    }
+    let t = |c: u32| (c * 100 / luma).min(160);
+    (t(r), t(g), t(b))
+}
+
 /// Where the original never drew anything (under a walkway, behind a
-/// gate) the turned view has holes. A hole with something drawn above
-/// and below it is filled in the shade of what is above, like the
-/// shadow under an arch; open spaces (beyond the edge of the map) stay.
-fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
+/// gate, the side of a raised piece of ground the original showed only
+/// from the other side) the turned view has holes. A hole with something
+/// drawn above and below it is filled in shadow, with the grain of what
+/// lies below mirrored up into it (a bank of earth under a lawn, not
+/// streaks of the lawn's edge running down); open spaces (beyond the edge
+/// of the map) stay. `person`: whether a thing (by id) is a person.
+fn fill_gaps(surf: &mut Surface, ids: &[u32], person: &dyn Fn(u32) -> bool) {
     const MOST: i32 = 64;
     let (w, h) = (surf.width, surf.height);
     for x in 0..w {
@@ -903,9 +1605,38 @@ fn fill_gaps(surf: &mut Surface, ids: &[u32]) {
                 continue;
             }
             let above = surf.pixels[((start - 1) * w + x) as usize];
-            let shade = |c: u32| ((c >> 16 & 0xFF) * 2 / 5) << 16 | ((c >> 8 & 0xFF) * 2 / 5) << 8 | ((c & 0xFF) * 2 / 5);
+            // the colour of the side: that of the thing above it (the top
+            // of a wall in a dungeon is stone, its side too) - under grass
+            // earth (a river bank)
+            let tint = side_tint(surf, ids, x, start);
+            // darker towards the top (under the overhang); only the
+            // brightness of what is mirrored, in that colour (the water
+            // and reeds below a river bank mirrored blue into it)
+            let shade = |c: u32, k: u32| {
+                let luma = (30 * (c >> 16 & 0xFF) + 59 * (c >> 8 & 0xFF) + 11 * (c & 0xFF)) / 100;
+                let ch = |t: u32| (luma * t / 100 * k / 100).min(255);
+                ch(tint.0) << 16 | ch(tint.1) << 8 | ch(tint.2)
+            };
+            let len = y - start;
+            // (where a person stands below, the ground beside him is
+            // mirrored: the Avatar looked out of the wall as from a mirror)
+            let beside = |pixels: &[u32], row: i32| -> Option<u32> {
+                (1..48).flat_map(|d| [x - d, x + d]).filter(|&xx| xx >= 0 && xx < w).find_map(|xx| {
+                    let id = ids[(row * w + xx) as usize];
+                    (id != 0 && !person(id)).then(|| pixels[(row * w + xx) as usize])
+                })
+            };
             for yy in start..y {
-                surf.pixels[(yy * w + x) as usize] = shade(above);
+                // the pixel as far below the hole as this one is above its foot
+                let mirror = y + (y - 1 - yy);
+                let id = if mirror < h { ids[(mirror * w + x) as usize] } else { 0 };
+                let source = match id {
+                    0 => above,
+                    id if person(id) => beside(&surf.pixels, mirror).unwrap_or(above),
+                    _ => surf.pixels[(mirror * w + x) as usize],
+                };
+                let k = 40 + 25 * (yy - start) as u32 / len.max(1) as u32;
+                surf.pixels[(yy * w + x) as usize] = shade(source, k);
             }
         }
     }

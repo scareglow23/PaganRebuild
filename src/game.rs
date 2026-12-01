@@ -1227,12 +1227,8 @@ impl Game {
         }
         let cam = Camera { x: cx, y: cy, z: cz };
         self.view.painted = if angle == 0.0 {
-            if self.options.turn_view {
-                // get the turned models of the surroundings ready, a few per picture
-                // (by time: after a map change every model is new, and 30
-                // of them at once made the first pictures there stumble)
-                turn.prepare(&map.items, infos, shapes, (cx, cy, cz), std::time::Duration::from_millis(2));
-            }
+            // (the turned models are made only when the view turns: the
+            // plain view pays nothing for them, the first turn may stumble)
             let overlay = overlay.and_then(|(shape, frame, dx, dy)| Some(view::Overlay { index: av_index?, shape, frame, dx, dy }));
             view::render(surf, &cam, &map.items, infos, shapes, pal, opts, overlay.as_ref(), pixel_ids)
         } else {
@@ -1248,6 +1244,7 @@ impl Game {
                 hide: opts.hide,
                 person_frame: &lookup,
                 overlay: overlay.and_then(|(shape, frame, dx, dy)| Some((av_index?, shape, frame, dx, dy))),
+                plain_floor: opts.plain_floor,
             };
             turn.render(surf, &xf, &scene, shapes)
         };
@@ -1260,10 +1257,10 @@ impl Game {
             crate::shadows::apply(surf, pixel_ids, &self.view.painted, map, infos, shapes, crate::shadows::Sun::at(hour));
         }
         if let Some(lights) = &lights {
-            // what is at each pixel (only known for the view as in the
-            // original): what gives the light keeps its own colours, how
-            // high things stand
-            let ids: &[u32] = if angle == 0.0 { pixel_ids } else { &[] };
+            // what is at each pixel: what gives the light keeps its own
+            // colours, how high things stand (turned too: else the lamps
+            // of the hall below shone through the palace roof)
+            let ids: &[u32] = if angle == 0.0 { pixel_ids } else { turn.ids() };
             // what is in a room under a roof (for the general light of the
             // rooms), only under the open sky
             let rooms = if angle == 0.0 && sky { crate::lighting::rooms(&self.view.painted, map, *cur_map, infos, rooms_seen) } else { Vec::new() };
