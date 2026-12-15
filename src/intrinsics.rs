@@ -265,12 +265,18 @@ impl Game {
     /// A conversation: the player picks one of the answers in string list
     /// `list`. Returns the process that waits for the choice (0: no answers).
     fn ask_answers(&mut self, id: u16, list: u16) -> u32 {
-        let choices: Vec<String> = match self.scripts.lists.get(&list) {
+        let mut choices: Vec<String> = match self.scripts.lists.get(&list) {
             Some(l) if l.elem == 2 => (0..l.len()).map(|i| self.string(u16::from_le_bytes([l.get(i)[0], l.get(i)[1]])).to_string()).collect(),
             _ => Vec::new(),
         };
         if choices.is_empty() {
             return 0;
+        }
+        if id == crate::game::AVATAR && (self.options.avatar_menu || self.cheat)
+            && choices.len() == 13 && choices[1] == "Spell Book" && choices[12] == "Done"
+        {
+            choices.insert(choices.len() - 1, "Teleport".into());
+            choices.insert(choices.len() - 1, "Hackmover".into());
         }
         // (sleeping until a time of day: times instead of numbers)
         let choices = match self.sleep_choices(id, &choices) {

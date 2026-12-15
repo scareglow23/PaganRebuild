@@ -10,9 +10,11 @@ pub(super) fn run(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, s
 }
 
 /// The commands of this group by name.
-const COMMANDS: [(&str, super::Group); 28] = [
+const COMMANDS: [(&str, super::Group); 30] = [
     ("passersby", cmd_passersby),
     ("map", cmd_map),
+    ("teleport", cmd_teleport),
+    ("hackmove", cmd_hackmove),
     ("near", cmd_near),
     ("chunkcheck", cmd_chunkcheck),
     ("swapcheck", cmd_swapcheck),
@@ -533,5 +535,25 @@ fn cmd_inside(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions, _st
     for it in game.map().items.iter().filter(|it| !it.gone && it.parent == owner) {
         println!("{}", game.describe(it));
     }
+    Ok(Flow::Done)
+}
+
+fn cmd_hackmove(game: &mut Game, surf: &mut Surface, opts: &mut ViewOptions, _st: &mut State, _name: &str, arg: &str, cmd: &str) -> Result<Flow, String> {
+    let (from, to) = arg.split_once(':').ok_or("hackmove:x,y:x,y")?;
+    let (x, y) = point(from, cmd)?;
+    let (tx, ty) = point(to, cmd)?;
+    game.draw(surf, opts, false);
+    let grab = game.hack_grab(x, y).ok_or("no world object at that point")?;
+    game.draw_hack_preview(surf, &grab, tx, ty);
+    let outline_pixels = surf.pixels.iter().filter(|&&pixel| pixel == 0x7FFFE6).count();
+    println!("hackmove preview pixels: {outline_pixels}");
+    let id = game.hack_drop(grab, tx, ty).ok_or("invalid drop point")?;
+    println!("hackmove: {}", game.describe(game.map().get(id).ok_or("object disappeared")?));
+    Ok(Flow::Done)
+}
+
+fn cmd_teleport(game: &mut Game, _surf: &mut Surface, _opts: &mut ViewOptions, _st: &mut State, _name: &str, arg: &str, _cmd: &str) -> Result<Flow, String> {
+    let (x, y) = point(arg, "teleport")?;
+    game.cheat_teleport_nearby(x, y)?;
     Ok(Flow::Done)
 }

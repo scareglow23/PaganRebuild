@@ -516,6 +516,19 @@ impl Game {
     pub fn answer(&mut self, n: usize) {
         let Some((pid, choices)) = self.ask.clone() else { return };
         let Some(choice) = choices.get(n) else { return };
+        if pid == 0 {
+            return;
+        }
+        if choice == "Hackmover" && choices.len() == 15 && choices[1] == "Spell Book" {
+            self.answer(choices.len() - 1);
+            self.ask = Some((0, vec![crate::drag::HACKMOVER_PROMPT.into(), "Esc: exit".into()]));
+            return;
+        }
+        if choice == "Teleport" && choices.len() == 15 && choices[1] == "Spell Book" {
+            self.answer(choices.len() - 1);
+            self.ask = Some((0, vec!["Click nearby ground to teleport".into(), "Esc: cancel".into()]));
+            return;
+        }
         // (sleeping until a time of day: the bed's script gets a number)
         let choice = self.sleep_answer(n).unwrap_or_else(|| choice.clone());
         self.golem_order(pid, choices.len(), n);

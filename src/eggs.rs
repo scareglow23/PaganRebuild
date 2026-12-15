@@ -253,6 +253,33 @@ impl Game {
 
     /// Carries out a teleport requested by a script or an egg.  Done
     /// between ticks, because a map change ends all running scripts.
+    pub fn cheat_teleport_nearby(&mut self, screen_x: i32, screen_y: i32) -> Result<(), &'static str> {
+        let Some(((x, y, z), _)) = self.ground_spot(screen_x, screen_y) else {
+            return Err("Choose visible ground");
+        };
+        let avatar = self.avatar();
+        if (x - avatar.x).abs().max((y - avatar.y).abs()) > 640 {
+            return Err("That spot is too far away");
+        }
+        let map = self.cur_map;
+        let mut avatar = self.avatar();
+        (avatar.x, avatar.y, avatar.z) = (x, y, z);
+        let info = &self.data.infos[avatar.shape as usize];
+        let target = crate::map::WorldBox::of(&avatar, info);
+        let nowhere = crate::map::WorldBox { x: i32::MIN / 2, y: i32::MIN / 2, z: 0, xd: 0, yd: 0, zd: 0 };
+        let position = self.maps[&map].position_info(&target, &nowhere, &self.data.infos, avatar.id);
+        if !position.valid || !position.supported || position.support.is_none() || position.on_water || position.touches_sea || position.on_fire {
+            return Err("Choose a clear spot on solid ground");
+        }
+
+        self.ask = None;
+        self.ask_pick = None;
+        self.cancel_approach();
+        self.pending_teleport = Some((map, Destination::Position(x, y, z)));
+        self.apply_teleport();
+        Ok(())
+    }
+
     pub fn apply_teleport(&mut self) {
         let Some((map, dest)) = self.pending_teleport.take() else { return };
         if !self.map_exists(map) {

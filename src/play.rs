@@ -189,6 +189,9 @@ pub struct Play {
     /// A single click only counts once it is clear no second one follows.
     pending_click: Option<(Instant, u16)>,
     esc_was_down: bool,
+    teleport_opened: Option<(Instant, Option<(f32, f32)>)>,
+    teleport_ready: bool,
+    hack_drag: Option<crate::drag::HackDrag>,
     book_mouse_was_down: bool,
     /// The slider: button held in the last pass, and held since a press on the groove.
     slider_mouse_was_down: bool,
@@ -282,6 +285,9 @@ impl Play {
             sheathe_pending: None,
             pending_click: None,
             esc_was_down: false,
+            teleport_opened: None,
+            teleport_ready: false,
+            hack_drag: None,
             book_mouse_was_down: false,
             slider_mouse_was_down: true,
             slider_drag: false,
@@ -331,6 +337,34 @@ impl Play {
         self.fit_view();
         let esc = self.window.is_key_down(Key::Escape);
         let esc_pressed = esc && !self.esc_was_down;
+        if self.game.ask.as_ref().is_some_and(|(pid, _)| *pid == 0) {
+            self.esc_was_down = esc;
+            // The cheat menu opens on mouse-down. Its release belongs to the menu.
+            let left_down = self.window.get_mouse_down(MouseButton::Left);
+            self.left_was_down = left_down;
+            self.left_swallowed = left_down;
+            let now = Instant::now();
+            let mouse = mouse_pos(&self.window, MouseMode::Discard);
+            self.dirty |= self.teleport_opened.is_none();
+            let (opened, origin) = *self.teleport_opened.get_or_insert((now, mouse));
+            let repeated_click = now.duration_since(opened) <= DOUBLE_CLICK
+                && matches!((origin, mouse), (Some((ox, oy)), Some((x, y))
+                    ) if (ox - x).abs() <= 4.0 && (oy - y).abs() <= 4.0);
+            let select = self.teleport_ready && left_edges.pressed && !repeated_click;
+            self.teleport_ready |= !left_down && !left_edges.pressed && !left_edges.released;
+            let hackmover = self.game.ask.as_ref().and_then(|(_, choices)| choices.first())
+                .is_some_and(|choice| choice == crate::drag::HACKMOVER_PROMPT);
+            if hackmover {
+                self.hackmover_pass(esc_pressed, select, left_edges.released || !left_down, mouse);
+            } else {
+                self.teleport_pass(esc_pressed, select);
+            }
+            self.draw_and_show(loop_start)?;
+            return Ok(Pass::Go);
+        }
+        self.teleport_opened = None;
+        self.teleport_ready = false;
+        self.hack_drag = None;
         match self.escape(esc) {
             Pass::Go => {}
             other => return Ok(other),
@@ -381,6 +415,41 @@ impl Play {
         self.view_keys(modern);
         self.draw_and_show(loop_start)?;
         Ok(Pass::Go)
+    }
+
+    fn hackmover_pass(&mut self, cancel: bool, press: bool, release: bool, mouse: Option<(f32, f32)>) {
+        self.dirty |= cancel || press || self.hack_drag.is_some();
+        if cancel {
+            self.hack_drag = None;
+            self.game.ask = None;
+            return;
+        }
+        let mouse = mouse.map(|(x, y)| (x as i32, y as i32));
+        if press {
+            self.hack_drag = mouse.and_then(|(x, y)| self.game.hack_grab(x, y));
+        }
+        if release {
+            if let (Some(grab), Some((x, y))) = (self.hack_drag.take(), mouse) {
+                self.game.hack_drop(grab, x, y);
+            }
+        }
+    }
+
+    fn teleport_pass(&mut self, cancel: bool, click: bool) {
+        let game = &mut self.game;
+        if cancel {
+            game.ask = None;
+            return;
+        }
+        if !click {
+            return;
+        }
+        let Some((x, y)) = mouse_pos(&self.window, MouseMode::Discard) else { return };
+        if let (Err(error), Some((_, choices))) =
+            (game.cheat_teleport_nearby(x as i32, y as i32), game.ask.as_mut())
+        {
+            choices[1] = format!("{error}   Esc: cancel");
+        }
     }
 
     /// Played with the gamepad, the mouse pointer is put away: as soon as
@@ -1530,6 +1599,11 @@ impl Play {
         let game = &mut self.game;
         if self.dirty || game.camera_gliding() || game.ui.notice.is_some() || game.turn.turning() {
             game.draw(&mut self.surf, &mut self.opts, self.roofs_always);
+            if let (Some(grab), Some((x, y))) =
+                (&self.hack_drag, mouse_pos(&self.window, MouseMode::Discard))
+            {
+                game.draw_hack_preview(&mut self.surf, grab, x as i32, y as i32);
+            }
             let a = game.avatar();
             let mut title = format!("PaganRebuild - map {} - {},{},{}", game.cur_map, a.x, a.y, a.z);
             // with --window (for videos): the size the window really has, so

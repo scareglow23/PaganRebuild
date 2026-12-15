@@ -8,6 +8,13 @@ use crate::view::Surface;
 
 pub const FLG_CONTAINED: u16 = 0x0008;
 
+pub(crate) const HACKMOVER_PROMPT: &str = "Hackmover - drag a world object";
+
+pub(crate) struct HackDrag {
+    id: u16,
+    offset: (i32, i32),
+}
+
 /// How far from the Avatar things can be picked up and put down: the gap
 /// between his footprint and the item's, as in the original (farther
 /// away a dragged item is thrown).
@@ -43,6 +50,63 @@ pub enum DragFeedback {
 }
 
 impl Game {
+    pub(crate) fn hack_grab(&mut self, x: i32, y: i32) -> Option<HackDrag> {
+        if self.pick_gump(x, y).is_some() {
+            return None;
+        }
+        let id = self.pick_world(x, y, AVATAR)?;
+        let item = self.map().get(id).filter(|item| item.in_world())?;
+        let (grab_x, grab_y) = self.to_world(x, y, item.z);
+        Some(HackDrag { id, offset: (item.x - grab_x, item.y - grab_y) })
+    }
+
+    fn hack_destination(&mut self, grab: &HackDrag, x: i32, y: i32) -> Option<(usize, i32, i32)> {
+        if self.pick_gump(x, y).is_some() {
+            return None;
+        }
+        let idx = self.map().index(grab.id)?;
+        let item = self.map().items[idx];
+        let (x, y) = self.to_world(x, y, item.z);
+        let x = x + grab.offset.0;
+        let y = y + grab.offset.1;
+        ((0..=65535).contains(&x) && (0..=65535).contains(&y)).then_some((idx, x, y))
+    }
+
+    pub(crate) fn hack_drop(&mut self, grab: HackDrag, x: i32, y: i32) -> Option<u16> {
+        let (idx, x, y) = self.hack_destination(&grab, x, y)?;
+        let z = self.map().items[idx].z;
+        self.map_mut().place(idx, x, y, z);
+        Some(grab.id)
+    }
+
+    /// Show the sprite outline at the drop point while the object stays in place.
+    pub(crate) fn draw_hack_preview(&mut self, surf: &mut Surface, grab: &HackDrag, x: i32, y: i32) {
+        let Some((idx, x, y)) = self.hack_destination(grab, x, y) else { return };
+        let item = self.map().items[idx];
+        let Some(shape) = self.data.shapes.get(item.shape) else { return };
+        let Some(frame) = shape.frames.get(item.frame as usize) else { return };
+        let (sx, sy) = self.view.xf.to_screen(x, y, item.z);
+        let flipped = item.flags & crate::map::FLG_FLIPPED != 0;
+        let opaque = |col: i32, row: i32| {
+            (0..frame.width).contains(&col) && (0..frame.height).contains(&row)
+                && frame.pixels[(row * frame.width + col) as usize] != crate::shape::TRANSPARENT
+        };
+        for row in 0..frame.height {
+            for col in 0..frame.width {
+                if !opaque(col, row) {
+                    continue;
+                }
+                let dx = if flipped { sx + frame.xoff - 1 - col } else { sx - frame.xoff + col };
+                let dy = self.unflip_y(sy - frame.yoff + row);
+                if !opaque(col - 1, row) || !opaque(col + 1, row)
+                    || !opaque(col, row - 1) || !opaque(col, row + 1)
+                {
+                    surf.put(dx, dy, 0x7FFFE6);
+                }
+            }
+        }
+    }
+
     /// The container an item is ultimately in (0 if it lies in the world).
     pub(crate) fn root_container(&self, id: u16) -> u16 {
         let mut cur = id;
